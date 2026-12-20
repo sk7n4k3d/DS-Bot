@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } 
 import { ActivityIndicator, Alert, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { Bot, CapabilityItem, Room } from '../../connection.ts'
+import { readPrefs, writePrefs } from '../../store.ts'
 import { pickFiles, pickImages, prepareWebFiles } from '../../team/attachment-picker'
 import { useTeam } from '../../team/context.tsx'
 import { abortStagedAttachment, formatBytes, uploadAttachment, type PickedAttachment, type UploadedStage } from '../../team/upload.ts'
@@ -402,22 +403,49 @@ export function Composer({
     setCaret(nextPos)
   }
 
+  const [voiceMode, setVoiceMode] = useState(false)
+  const [voiceTranscript, setVoiceTranscript] = useState<string | null>(null)
+  const [voiceAutoSend, setVoiceAutoSend] = useState(false)
+  const [voiceCancelArmed, setVoiceCancelArmed] = useState(false)
+  const voiceCancelArmedRef = useRef(false)
+  const [voiceLevels, setVoiceLevels] = useState<number[]>([])
+  const voiceStartY = useRef<number | null>(null)
+
+  useEffect(() => {
+    let live = true
+    void readPrefs().then(prefs => { if (live) setVoiceAutoSend(prefs.voiceAutoSend === '1') })
+    return () => { live = false }
+  }, [])
+
+  const toggleVoiceAutoSend = () => {
+    const next = !voiceAutoSend
+    setVoiceAutoSend(next)
+    void writePrefs({ voiceAutoSend: next ? '1' : '0' })
+  }
+  const sendVoiceTranscript = (transcript: string) => {
+    setVoiceTranscript(null)
+    const merged = appendTranscript(textRef.current, transcript)
+    changeText(merged, merged.length)
+    send()
+  }
+  const editVoiceTranscript = (transcript: string) => {
+    setVoiceTranscript(null)
+    const next = appendTranscript(textRef.current, transcript)
+    changeText(next, next.length)
+    setPendingSelection({ start: next.length, end: next.length })
+    setVoiceMode(false)
+  }
+
   const voice = useDictation(
     transcript => {
-      const next = appendTranscript(textRef.current, transcript)
-      changeText(next, next.length)
-      setPendingSelection({ start: next.length, end: next.length })
-      setVoiceMode(false)
+      if (voiceAutoSend) sendVoiceTranscript(transcript)
+      else setVoiceTranscript(transcript)
     },
     async (audioBase64: string) => {
       const answer = await call('speech-transcribe', { audioBase64 }) as { text?: unknown } | null
       return typeof answer?.text === 'string' ? answer.text : ''
     },
   )
-  const [voiceMode, setVoiceMode] = useState(false)
-  const [voiceCancelArmed, setVoiceCancelArmed] = useState(false)
-  const [voiceLevels, setVoiceLevels] = useState<number[]>([])
-  const voiceStartY = useRef<number | null>(null)
   const listening = voice.state === 'listening'
   const voiceBusy = voice.state === 'requesting' || voice.state === 'starting' || voice.state === 'finishing'
   const dictating = listening || voiceBusy
@@ -434,7 +462,10 @@ export function Composer({
     if (listening) setVoiceLevels(prev => [...prev.slice(-27), voice.level])
   }, [voice.level, listening])
   useEffect(() => {
-    if (!dictating) setVoiceCancelArmed(false)
+    if (!dictating) {
+      setVoiceCancelArmed(false)
+      voiceCancelArmedRef.current = false
+    }
   }, [dictating])
 
   const mentionBots = useMemo(
@@ -752,6 +783,26 @@ export function Composer({
             </Pressable>
           </View>
         ) : null}
+        {voiceTranscript !== null ? (
+          <View style={[styles.voiceBubble, { backgroundColor: p.hover, borderColor: p.line2 }]}>
+            <Pressable accessibilityRole="button" accessibilityLabel={t('Send transcript')}
+              onPress={() => sendVoiceTranscript(voiceTranscript)} style={styles.voiceBubbleMain}>
+              <Text style={[typeScale.small, { color: p.ink }]}>{voiceTranscript}</Text>
+              <Text style={[typeScale.caption, { color: p.accent, fontWeight: '600' }]}>{t('Tap to send')}</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel={t('Edit transcript')}
+              onPress={() => editVoiceTranscript(voiceTranscript)} style={styles.voiceBubbleEdit}>
+              <Text style={[typeScale.caption, { color: p.ink2 }]}>{t('Edit')}</Text>
+            </Pressable>
+          </View>
+        ) : null}
+        {voiceMode && voiceTranscript === null && !dictating ? (
+          <View style={styles.voiceAutoRow}>
+            <Pressable accessibilityRole="button" accessibilityLabel={t('Auto-send voice messages')} onPress={toggleVoiceAutoSend}>
+              <Text style={[typeScale.caption, { color: voiceAutoSend ? p.accent : p.ink3 }]}>{voiceAutoSend ? t('Auto-send: on') : t('Auto-send: off')}</Text>
+            </Pressable>
+          </View>
+        ) : null}
         {menuOpen && canAttachImages && canAttachFiles ? (
           <View style={[styles.attachMenu, { borderBottomColor: p.line }]}>
             <Pressable accessibilityRole="button" onPress={() => void runPick('images')}
@@ -846,19 +897,26 @@ export function Composer({
                 onPressIn={event => {
                   voiceStartY.current = event.nativeEvent.pageY
                   setVoiceCancelArmed(false)
+                  voiceCancelArmedRef.current = false
+                  setVoiceTranscript(null)
                   setVoiceLevels([])
                   void voice.begin()
                 }}
                 onPressOut={() => {
-                  if (voiceCancelArmed) voice.cancel()
+                  if (voiceCancelArmedRef.current) voice.cancel()
                   else void voice.end()
+                  voiceCancelArmedRef.current = false
                   setVoiceCancelArmed(false)
                   voiceStartY.current = null
                 }}
                 onTouchMove={event => {
                   const start = voiceStartY.current
                   const y = event.nativeEvent.touches[0]?.pageY
-                  if (start !== null && y !== undefined) setVoiceCancelArmed(start - y > 70)
+                  if (start !== null && y !== undefined) {
+                    const armed = start - y > 70
+                    voiceCancelArmedRef.current = armed
+                    setVoiceCancelArmed(armed)
+                  }
                 }}
                 style={[styles.holdBar, { backgroundColor: p.hover, borderColor: voiceCancelArmed ? p.danger : p.line2 }]}
               >
@@ -881,7 +939,7 @@ export function Composer({
                 accessibilityRole="button"
                 accessibilityLabel={t('Switch to keyboard')}
                 disabled={dictating}
-                onPress={() => setVoiceMode(false)}
+                onPress={() => { setVoiceMode(false); setVoiceTranscript(null) }}
                 style={styles.attach}
               >
                 <KeyboardIcon size={20} color={dictating ? p.ink3 : p.ink2} />
@@ -988,6 +1046,10 @@ const styles = StyleSheet.create({
   holdRecording: { alignItems: 'center', gap: 2 },
   waveform: { flexDirection: 'row', alignItems: 'center', gap: 2, height: 28 },
   waveBar: { width: 3, borderRadius: 2 },
+  voiceBubble: { flexDirection: 'row', alignItems: 'center', gap: 4, marginHorizontal: 4, marginBottom: 4, paddingLeft: 12, paddingRight: 4, paddingVertical: 6, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },
+  voiceBubbleMain: { flex: 1, minWidth: 0, gap: 2 },
+  voiceBubbleEdit: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
+  voiceAutoRow: { alignSelf: 'flex-end', paddingHorizontal: 12, paddingVertical: 4, minHeight: 28, justifyContent: 'center' },
   attachments: { gap: 10, paddingHorizontal: 6, paddingTop: 8, paddingBottom: 8, alignItems: 'center' },
   thumbWrap: { position: 'relative' },
   photoBox: { width: 64, height: 64, borderRadius: 12, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth },

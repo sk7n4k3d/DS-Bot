@@ -265,6 +265,11 @@ test('the composer uses hold-to-speak and the Host speech endpoint', () => {
   assert.match(composer, /onPressIn=\{event => \{/)
   assert.match(composer, /onPressOut=\{\(\) => \{/)
   assert.match(composer, /onTouchMove=\{event => \{/)
+  assert.match(composer, /voiceCancelArmedRef\.current/)
+  assert.match(composer, /setVoiceTranscript\(transcript\)/)
+  assert.match(composer, /sendVoiceTranscript\(transcript\)/)
+  assert.match(composer, /t\('Tap to send'\)/)
+  assert.match(composer, /voiceAutoSend/)
 })
 
 test('leaving the chat or unmounting aborts the recording', () => {
