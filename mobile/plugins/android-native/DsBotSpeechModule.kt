@@ -194,9 +194,22 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
         while (liveRecording) {
           val read = record.read(buffer, 0, buffer.size)
           if (read <= 0) break
+          var sum = 0.0
+          var count = 0
+          var i = 0
+          while (i + 1 < read) {
+            val sample = ((buffer[i + 1].toInt() shl 8) or (buffer[i].toInt() and 0xFF)).toShort().toInt()
+            sum += sample.toDouble() * sample.toDouble()
+            count += 1
+            i += 2
+          }
+          val level = if (count > 0) Math.min(1.0, Math.sqrt(sum / count) / 32768.0 * 8.0) else 0.0
           val base64 = Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP)
           if (context.hasActiveReactInstance()) {
-            context.emitDeviceEvent(LIVE_EVENT, Arguments.createMap().apply { putString("data", base64) })
+            context.emitDeviceEvent(LIVE_EVENT, Arguments.createMap().apply {
+              putString("data", base64)
+              putDouble("level", level)
+            })
           }
         }
       } catch (_: Exception) {

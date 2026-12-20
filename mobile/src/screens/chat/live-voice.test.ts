@@ -95,14 +95,50 @@ test('live voice: no info from the host means failed', async () => {
   assert.equal(h.controller.state, 'failed')
 })
 
+test('live voice: mute the mic stops its frames; muting the voice flushes and skips playback', async () => {
+  const h = setup()
+  await h.controller.start()
+  h.sock.open()
+  await flush()
+
+  h.chunk()?.(bytesToBase64(new Uint8Array([1, 2, 3])))
+  assert.equal(h.sock.sent.length, 1)
+  h.controller.setMicMuted(true)
+  h.chunk()?.(bytesToBase64(new Uint8Array([4, 5, 6])))
+  assert.equal(h.sock.sent.length, 1)
+  h.controller.setMicMuted(false)
+  h.chunk()?.(bytesToBase64(new Uint8Array([4, 5, 6])))
+  assert.equal(h.sock.sent.length, 2)
+
+  h.controller.setSpeakerMuted(true)
+  assert.equal(h.flushed, 1)
+  h.sock.message(new Uint8Array([9, 8, 7]).buffer)
+  assert.deepEqual(h.played, [])
+  h.controller.setSpeakerMuted(false)
+  h.sock.message(new Uint8Array([9, 8, 7]).buffer)
+  assert.equal(h.played.length, 1)
+})
+
 test('the composer wires live voice through the host realtime-info endpoint', () => {
   const composer = read('./composer.tsx')
   assert.match(composer, /useLiveVoice\(/)
   assert.match(composer, /call\('realtime-info', \{\}\)/)
   assert.match(composer, /t\('Start live voice'\)/)
-  assert.match(composer, /t\('Stop live voice'\)/)
   assert.match(composer, /live\.start\(\)/)
-  assert.match(composer, /live\.stop/)
+  assert.match(composer, /<LiveOverlay/)
+  assert.match(composer, /t\('Live voice'\)/)
+})
+
+test('the live overlay is a full-screen surface with mute, clock and end controls', () => {
+  const overlay = read('./live-overlay.tsx')
+  assert.match(overlay, /<Modal/)
+  assert.match(overlay, /t\('Stop live voice'\)/)
+  assert.match(overlay, /t\('Mute microphone'\)/)
+  assert.match(overlay, /t\('Unmute microphone'\)/)
+  assert.match(overlay, /t\('Mute voice'\)/)
+  assert.match(overlay, /t\('Unmute voice'\)/)
+  assert.match(overlay, /t\('Microphone muted'\)/)
+  assert.match(overlay, /clock\(elapsedMs\)/)
 })
 
 test('the Android speech module streams 24 kHz PCM16 live capture and playback', () => {
@@ -114,4 +150,5 @@ test('the Android speech module streams 24 kHz PCM16 live capture and playback',
   assert.match(kotlin, /fun livePlay\(chunkBase64: String\)/)
   assert.match(kotlin, /fun liveFlush\(\)/)
   assert.match(kotlin, /AudioTrack\.Builder\(\)/)
+  assert.match(kotlin, /putDouble\("level", level\)/)
 })

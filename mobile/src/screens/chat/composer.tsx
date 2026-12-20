@@ -42,6 +42,7 @@ import {
 } from './draft-text.ts'
 import { useDictation } from './use-dictation.ts'
 import { useLiveVoice } from './use-live-voice.ts'
+import { LiveOverlay } from './live-overlay.tsx'
 
 export interface DraftAttachmentHandle {
   uploadId?: string
@@ -464,11 +465,6 @@ export function Composer({
     if (typeof info?.url === 'string' && typeof info?.token === 'string') return { url: info.url, token: info.token }
     return null
   })
-  const liveActive = live.state === 'starting' || live.state === 'live'
-  const liveStatus = live.state === 'starting' ? t('Connecting live voice…')
-    : live.state === 'live' ? t('Live voice is on — just talk')
-    : live.state === 'failed' ? t('Live voice failed.')
-    : null
   useEffect(() => {
     if (listening) setVoiceLevels(prev => [...prev.slice(-27), voice.level])
   }, [voice.level, listening])
@@ -794,22 +790,6 @@ export function Composer({
             </Pressable>
           </View>
         ) : null}
-        {liveStatus !== null ? (
-          <View style={styles.pickErrorRow}>
-            <Text accessibilityLiveRegion="polite" style={[typeScale.small, { color: live.state === 'failed' ? p.danger : p.accent, flex: 1, minWidth: 0 }]}>
-              {liveStatus}
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('Stop live voice')}
-              hitSlop={8}
-              onPress={live.stop}
-              style={styles.pickErrorClose}
-            >
-              <CloseIcon size={12} color={p.ink3} />
-            </Pressable>
-          </View>
-        ) : null}
         {voiceTranscript !== null ? (
           <View style={[styles.voiceBubble, { backgroundColor: p.hover, borderColor: p.line2 }]}>
             <Pressable accessibilityRole="button" accessibilityLabel={t('Send transcript')}
@@ -901,6 +881,24 @@ export function Composer({
             })}
             {preparing ? <View style={[styles.photoBox, { backgroundColor: p.hover, borderColor: p.line, alignItems: 'center', justifyContent: 'center' }]}><ActivityIndicator color={p.ink3} /></View> : null}
           </ScrollView>
+        ) : null}
+        {Platform.OS === 'android' && !voiceMode && live.state === 'idle' ? (
+          <View style={styles.liveEntryRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('Start live voice')}
+              onPress={() => void live.start()}
+              style={[styles.liveEntry, { backgroundColor: p.hover, borderColor: p.line2 }]}
+            >
+              <View style={[styles.liveEntryIcon, { backgroundColor: p.accent }]}>
+                <WaveformIcon size={15} color={p.accentInk} />
+              </View>
+              <View style={styles.liveEntryText}>
+                <Text style={[typeScale.settingsRow, { color: p.ink, fontWeight: '600' }]}>{t('Live voice')}</Text>
+                <Text style={[typeScale.caption, { color: p.ink3 }]}>{t('Talk in real time')}</Text>
+              </View>
+            </Pressable>
+          </View>
         ) : null}
         <View style={styles.line}>
           {canAttach ? (
@@ -1016,24 +1014,14 @@ export function Composer({
                 accessibilityLabel={t('Message {name}', { name })}
               />
               {Platform.OS === 'android' ? (
-                <>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t('Start voice input')}
-                    onPress={() => setVoiceMode(true)}
-                    style={styles.attach}
-                  >
-                    <WaveformIcon size={20} color={p.ink2} />
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={liveActive ? t('Stop live voice') : t('Start live voice')}
-                    onPress={() => { if (liveActive) live.stop(); else void live.start() }}
-                    style={styles.attach}
-                  >
-                    <Text style={[typeScale.caption, { color: liveActive ? p.accent : p.ink2, fontWeight: '700' }]}>{t('Live')}</Text>
-                  </Pressable>
-                </>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('Start voice input')}
+                  onPress={() => setVoiceMode(true)}
+                  style={styles.attach}
+                >
+                  <WaveformIcon size={20} color={p.ink2} />
+                </Pressable>
               ) : null}
               {running && canStop && !ready
                 ? <Pressable accessibilityRole="button" accessibilityLabel={t('Stop')} onPress={onStop} hitSlop={6}
@@ -1046,6 +1034,19 @@ export function Composer({
                   </Pressable>}
             </>
           )}
+        </View>
+        <View>
+          <LiveOverlay
+            visible={live.state !== 'idle'}
+            state={live.state}
+            level={live.level}
+            elapsedMs={live.elapsedMs}
+            micMuted={live.micMuted}
+            speakerMuted={live.speakerMuted}
+            onToggleMic={live.toggleMicMuted}
+            onToggleSpeaker={live.toggleSpeakerMuted}
+            onStop={live.stop}
+          />
         </View>
       </View>
     </View>
@@ -1087,6 +1088,10 @@ const styles = StyleSheet.create({
   voiceBubbleMain: { flex: 1, minWidth: 0, gap: 2 },
   voiceBubbleEdit: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
   voiceAutoRow: { alignSelf: 'flex-end', paddingHorizontal: 12, paddingVertical: 4, minHeight: 28, justifyContent: 'center' },
+  liveEntryRow: { paddingHorizontal: 4, paddingBottom: 4 },
+  liveEntry: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44, borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 4 },
+  liveEntryIcon: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  liveEntryText: { flex: 1, minWidth: 0, gap: 1 },
   attachments: { gap: 10, paddingHorizontal: 6, paddingTop: 8, paddingBottom: 8, alignItems: 'center' },
   thumbWrap: { position: 'relative' },
   photoBox: { width: 64, height: 64, borderRadius: 12, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth },

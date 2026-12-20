@@ -196,3 +196,29 @@ export function CloudProviderIcon({ provider, size = 16, color }: { provider: st
   if (provider === 'zhihu') return h(ZhihuIcon, { size, color })
   return null
 }
+
+// Live voice controls: the mic-off state must read at a glance (slashed mic),
+// and the speaker toggle keeps the voice output silent without touching the
+// phone's volume.
+export function MicOffIcon({ size = 20, color }: IconProps) {
+  const { p } = useTheme()
+  const c = use(color, p.ink2)
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: c, strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h(Rect, { x: 7, y: 2, width: 6, height: 10, rx: 3 }),
+    h(Path, { d: 'M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v3m-3 0h6' }),
+    h(Path, { d: 'M3.5 3.5l13 13' }))
+}
+export function SpeakerIcon({ size = 20, color }: IconProps) {
+  const { p } = useTheme()
+  const c = use(color, p.ink2)
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: c, strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h(Path, { d: 'M3.5 7.5h3.2L11 4.5v11L6.7 12.5H3.5z' }),
+    h(Path, { d: 'M13.6 7.6a3.4 3.4 0 0 1 0 4.8M16 5.2a6.8 6.8 0 0 1 0 9.6' }))
+}
+export function SpeakerOffIcon({ size = 20, color }: IconProps) {
+  const { p } = useTheme()
+  const c = use(color, p.ink2)
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: c, strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h(Path, { d: 'M3.5 7.5h3.2L11 4.5v11L6.7 12.5H3.5z' }),
+    h(Path, { d: 'M13.5 8l4.5 4.5M18 8l-4.5 4.5' }))
+}

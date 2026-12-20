@@ -24,6 +24,8 @@ export interface LiveVoiceController {
   isActive(): boolean
   start(): Promise<void>
   stop(): void
+  setMicMuted(muted: boolean): void
+  setSpeakerMuted(muted: boolean): void
 }
 
 export interface LiveVoiceDeps {
@@ -93,6 +95,8 @@ export function createLiveVoiceController(deps: LiveVoiceDeps): LiveVoiceControl
   let state: LiveVoiceState = 'idle'
   let socket: LiveVoiceSocket | null = null
   let generation = 0
+  let micMuted = false
+  let speakerMuted = false
 
   const setState = (next: LiveVoiceState) => {
     state = next
@@ -127,6 +131,8 @@ export function createLiveVoiceController(deps: LiveVoiceDeps): LiveVoiceControl
     }
     generation += 1
     const run = generation
+    micMuted = false
+    speakerMuted = false
     setState('starting')
     try {
       const permission = await deps.requestPermission()
@@ -156,7 +162,7 @@ export function createLiveVoiceController(deps: LiveVoiceDeps): LiveVoiceControl
           return
         }
         const bytes = bytesOf(data)
-        if (bytes !== null) deps.playback.play(bytesToBase64(bytes))
+        if (bytes !== null && !speakerMuted) deps.playback.play(bytesToBase64(bytes))
       }
       ws.onerror = () => {
         if (run !== generation) return
@@ -173,7 +179,7 @@ export function createLiveVoiceController(deps: LiveVoiceDeps): LiveVoiceControl
       ws.onopen = () => {
         if (run !== generation) return
         void deps.capture.start(chunk => {
-          if (run !== generation || socket !== ws) return
+          if (run !== generation || socket !== ws || micMuted) return
           try {
             ws.send(base64ToBytes(chunk).buffer as ArrayBuffer)
           } catch {}
@@ -196,5 +202,10 @@ export function createLiveVoiceController(deps: LiveVoiceDeps): LiveVoiceControl
     isActive: () => state === 'starting' || state === 'live',
     start,
     stop,
+    setMicMuted: muted => { micMuted = muted },
+    setSpeakerMuted: muted => {
+      speakerMuted = muted
+      if (muted) deps.playback.flush()
+    },
   }
 }

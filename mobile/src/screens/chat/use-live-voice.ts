@@ -18,6 +18,10 @@ type NativeLiveAudio = {
 
 export function useLiveVoice(fetchInfo: () => Promise<LiveVoiceInfo | null>) {
   const [state, setState] = useState<LiveVoiceState>('idle')
+  const [level, setLevel] = useState(0)
+  const [elapsedMs, setElapsedMs] = useState(0)
+  const [micMuted, setMicMuted] = useState(false)
+  const [speakerMuted, setSpeakerMuted] = useState(false)
   const fetchRef = useRef(fetchInfo)
   fetchRef.current = fetchInfo
   const mountedRef = useRef(true)
@@ -35,8 +39,9 @@ export function useLiveVoice(fetchInfo: () => Promise<LiveVoiceInfo | null>) {
         start: async onChunk => {
           if (native === undefined) throw new Error('unavailable')
           captureSubRef.current?.()
-          const sub = DeviceEventEmitter.addListener('DsBotLiveAudio', (event: { data?: unknown }) => {
+          const sub = DeviceEventEmitter.addListener('DsBotLiveAudio', (event: { data?: unknown; level?: unknown }) => {
             if (typeof event?.data === 'string') onChunk(event.data)
+            if (typeof event?.level === 'number' && mountedRef.current) setLevel(event.level)
           })
           captureSubRef.current = () => sub.remove()
           const started = await native.liveStart()
@@ -60,9 +65,39 @@ export function useLiveVoice(fetchInfo: () => Promise<LiveVoiceInfo | null>) {
   }
   const controller = controllerRef.current
 
-  const start = useCallback(() => controller.start(), [controller])
+  const start = useCallback(() => {
+    setMicMuted(false)
+    setSpeakerMuted(false)
+    setLevel(0)
+    return controller.start()
+  }, [controller])
   const stop = useCallback(() => controller.stop(), [controller])
   const isActive = useCallback(() => controller.isActive(), [controller])
+  const toggleMicMuted = useCallback(() => {
+    setMicMuted(prev => {
+      const next = !prev
+      controller.setMicMuted(next)
+      return next
+    })
+  }, [controller])
+  const toggleSpeakerMuted = useCallback(() => {
+    setSpeakerMuted(prev => {
+      const next = !prev
+      controller.setSpeakerMuted(next)
+      return next
+    })
+  }, [controller])
+
+  useEffect(() => {
+    if (state !== 'live') {
+      setElapsedMs(0)
+      setLevel(0)
+      return undefined
+    }
+    const startedAt = Date.now()
+    const timer = setInterval(() => setElapsedMs(Date.now() - startedAt), 250)
+    return () => clearInterval(timer)
+  }, [state])
 
   useEffect(() => {
     mountedRef.current = true
@@ -72,5 +107,5 @@ export function useLiveVoice(fetchInfo: () => Promise<LiveVoiceInfo | null>) {
     }
   }, [controller])
 
-  return { state, start, stop, isActive }
+  return { state, level, elapsedMs, micMuted, speakerMuted, start, stop, isActive, toggleMicMuted, toggleSpeakerMuted }
 }
