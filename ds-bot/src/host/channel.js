@@ -33,6 +33,26 @@ import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
 
+// Wraps the headerless pcm-s16le stream a synthesis provider yields into a WAV file the
+// phone's audio player reads without a codec library.
+function pcmToWav(pcm, sampleRate) {
+  const header = Buffer.alloc(44)
+  header.write('RIFF', 0, 'ascii')
+  header.writeUInt32LE(36 + pcm.length, 4)
+  header.write('WAVE', 8, 'ascii')
+  header.write('fmt ', 12, 'ascii')
+  header.writeUInt32LE(16, 16)
+  header.writeUInt16LE(1, 20)
+  header.writeUInt16LE(1, 22)
+  header.writeUInt32LE(sampleRate, 24)
+  header.writeUInt32LE(sampleRate * 2, 28)
+  header.writeUInt16LE(2, 32)
+  header.writeUInt16LE(16, 34)
+  header.write('data', 36, 'ascii')
+  header.writeUInt32LE(pcm.length, 40)
+  return Buffer.concat([header, pcm])
+}
+
 // Remaining inline `switch (endpoint)` cases in `handle()` below. Kept in exact parity with
 // the AST of `switch (endpoint)` (guarded by `test/channel-registry.test.js`) and ratcheted
 // down as domains migrate to `registerChannelRoutes`.
@@ -71,7 +91,7 @@ export const INLINE_CHANNEL_ROUTES = Object.freeze([
   'local-agents', 'local-agent-models', 'local-agent-quota', 'local-agent-quotas', 'local-agent-refresh', 'local-agent-add', 'local-agent-update', 'local-agent-remove', 'local-agent-profile-add', 'local-agent-profile-update', 'local-agent-profile-remove',
   'bot-move-to-background', 'bot-steer-queue', 'bot-stop-task', 'bot-task-send', 'bot-task-read',
   'deepseek-services', 'deepseek-services-config', 'deepseek-synthesize',
-  'speech-catalog', 'speech-configure', 'speech-prepare', 'speech-cancel', 'speech-transcribe',
+  'speech-catalog', 'speech-configure', 'speech-prepare', 'speech-cancel', 'speech-transcribe', 'speech-synthesize',
 ])
 
 // Prefix-dispatched route families handled by the `default:` fallback of `handle()`.
@@ -770,7 +790,7 @@ export function install(rt) {
   // What a host that only reads the team may still answer.
   // Updates change the dsh profile, not the team, so a reading host may run them too.
   // Explicitly registered domain routes declare `readOnly: true` on their own entries.
-  const READS = new Set(['secret-store', 'secret-unlock', 'secret-refresh-external', 'state', 'models', 'presets', 'efforts', 'providers', 'provider-detail', 'provider-models', 'earlier', 'chat', 'agent-chat', 'bot-task-read', 'run-stats', 'room-progress', 'group-rows', 'group-relay-replies', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'memory-history', 'browser-wait', 'browser-result', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models', 'browser-frame', 'hello', 'notices', 'avatar', 'room-chat', 'usage-summary', 'image', 'markdown-image', 'file-download', 'changes-check', 'deepseek-services', 'deepseek-synthesize', 'speech-catalog', 'api-audit', 'background-picture', 'session-page', 'session-mentions', 'job-list', 'job-read', 'session-controls', 'session-commands', 'session-skills', 'session-files', 'workspace-list', 'workspace-search', 'workspace-read', 'workspace-changes', 'workspace-watch', 'workspace-unwatch', 'workspace-open', 'terminal-shells', 'engine-settings-list', 'engine-account-state', 'engine-account-running-tasks', 'engine-plugins-list', 'engine-plugins-inventory', 'engine-presets-list', 'engine-presets-read', 'engine-archived-list', 'engine-classic-sessions', 'engine-feedback-list', 'engine-web-providers', 'engine-credentials-describe', 'engine-model-catalog', 'plugins-list', 'plugins-catalog-refresh', 'plugins-versions', 'plugins-detail'])
+  const READS = new Set(['secret-store', 'secret-unlock', 'secret-refresh-external', 'state', 'models', 'presets', 'efforts', 'providers', 'provider-detail', 'provider-models', 'earlier', 'chat', 'agent-chat', 'bot-task-read', 'run-stats', 'room-progress', 'group-rows', 'group-relay-replies', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'memory-history', 'browser-wait', 'browser-result', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models', 'browser-frame', 'hello', 'notices', 'avatar', 'room-chat', 'usage-summary', 'image', 'markdown-image', 'file-download', 'changes-check', 'deepseek-services', 'deepseek-synthesize', 'speech-catalog', 'speech-synthesize', 'api-audit', 'background-picture', 'session-page', 'session-mentions', 'job-list', 'job-read', 'session-controls', 'session-commands', 'session-skills', 'session-files', 'workspace-list', 'workspace-search', 'workspace-read', 'workspace-changes', 'workspace-watch', 'workspace-unwatch', 'workspace-open', 'terminal-shells', 'engine-settings-list', 'engine-account-state', 'engine-account-running-tasks', 'engine-plugins-list', 'engine-plugins-inventory', 'engine-presets-list', 'engine-presets-read', 'engine-archived-list', 'engine-classic-sessions', 'engine-feedback-list', 'engine-web-providers', 'engine-credentials-describe', 'engine-model-catalog', 'plugins-list', 'plugins-catalog-refresh', 'plugins-versions', 'plugins-detail'])
   READS.add('engine-inactive-sessions')
   READS.add('chatgpt')
   READS.add('local-agent-quota')
@@ -2116,6 +2136,38 @@ export function install(rt) {
             req.providerId = effectiveProvider
           }
           return ok(await speech.transcribe(req, signal ?? new AbortController().signal))
+        }
+        case 'speech-synthesize': {
+          const tts = ctx.get?.('textToSpeech')
+          if (!tts) return fail('Speech synthesis service is not available on this host', 'bot/unavailable')
+          const text = typeof body?.text === 'string' ? body.text : ''
+          if (text.trim() === '') return fail('Text is required', 'bot/invalid')
+          let spec
+          try {
+            spec = tts.resolve({
+              text,
+              ...(typeof body?.voice === 'string' && body.voice.trim() !== '' ? { voice: body.voice.trim() } : {}),
+            })
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : String(error), 'bot/invalid')
+          }
+          const chunks = []
+          try {
+            for await (const chunk of tts.synthesize(spec, signal ?? new AbortController().signal)) {
+              if (chunk && chunk.byteLength > 0) chunks.push(Buffer.from(chunk))
+            }
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : String(error), 'bot/error')
+          }
+          const pcm = Buffer.concat(chunks)
+          if (pcm.length === 0) return fail('Speech synthesis returned no audio', 'bot/error')
+          const sampleRate = spec.provider.info.audio.sampleRate
+          return ok({
+            audioBase64: pcmToWav(pcm, sampleRate).toString('base64'),
+            mediaType: 'audio/wav',
+            voice: spec.voice,
+            sampleRate,
+          })
         }
         default:
           if (endpoint.startsWith('session-')) {

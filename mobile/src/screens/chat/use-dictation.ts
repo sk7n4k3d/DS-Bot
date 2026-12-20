@@ -10,10 +10,17 @@ type NativeSpeech = {
   cancel(): void
 }
 
-export function useDictation(onTranscript: (text: string) => void) {
+export function useDictation(
+  onTranscript: (text: string) => void,
+  transcribe: (audioBase64: string, signal: AbortSignal) => Promise<string>,
+) {
   const [state, setState] = useState<DictationState>('idle')
+  const [level, setLevel] = useState(0)
+  const [elapsedMs, setElapsedMs] = useState(0)
   const onTranscriptRef = useRef(onTranscript)
   onTranscriptRef.current = onTranscript
+  const transcribeRef = useRef(transcribe)
+  transcribeRef.current = transcribe
   const mountedRef = useRef(true)
 
   const controllerRef = useRef<DictationController | null>(null)
@@ -32,11 +39,19 @@ export function useDictation(onTranscript: (text: string) => void) {
           const ready = DeviceEventEmitter.addListener('DsBotSpeechReady', listener)
           return () => ready.remove()
         },
+        onLevel: (listener: (event: { requestId: string; level: number }) => void) => {
+          const levelEvent = DeviceEventEmitter.addListener('DsBotSpeechLevel', listener)
+          return () => levelEvent.remove()
+        },
       },
       requestPermission: () => PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO),
+      transcribe: (audioBase64: string, signal: AbortSignal) => transcribeRef.current(audioBase64, signal),
       onTranscript: (text: string) => onTranscriptRef.current(text),
       onStateChange: (next: DictationState) => {
         if (mountedRef.current) setState(next)
+      },
+      onLevel: next => {
+        if (mountedRef.current) setLevel(next)
       },
     })
   }
@@ -46,8 +61,20 @@ export function useDictation(onTranscript: (text: string) => void) {
     controller.cancel()
   }, [controller])
 
-  const toggle = useCallback(() => controller.toggle(), [controller])
+  const begin = useCallback(() => controller.begin(), [controller])
+  const end = useCallback(() => controller.end(), [controller])
   const isActive = useCallback(() => controller.isActive(), [controller])
+
+  // The recording screen shows 0:15 / 2:00: count from the moment recording starts.
+  useEffect(() => {
+    if (state !== 'listening') {
+      setElapsedMs(0)
+      return undefined
+    }
+    const startedAt = Date.now()
+    const timer = setInterval(() => setElapsedMs(Date.now() - startedAt), 200)
+    return () => clearInterval(timer)
+  }, [state])
 
   useFocusEffect(useCallback(() => cancel, [cancel]))
   useEffect(() => {
@@ -58,5 +85,5 @@ export function useDictation(onTranscript: (text: string) => void) {
     }
   }, [controller])
 
-  return { state, toggle, cancel, isActive }
+  return { state, begin, end, cancel, isActive, level, elapsedMs }
 }

@@ -542,7 +542,7 @@ function useOriginal(sessionId: string, ref: ImageRef | undefined): CachedImage 
 
 // The bottom sheet a long-press opens: copy the source text or read it in a
 // selectable page. ChatView mounts one of each for the whole conversation.
-export function Actions({ visible, text, p, onClose, onSelect }: { visible: boolean; text: string; p: Palette; onClose: () => void; onSelect: () => void }) {
+export function Actions({ visible, text, p, onClose, onSelect, onReadAloud, readingAloud = false }: { visible: boolean; text: string; p: Palette; onClose: () => void; onSelect: () => void; onReadAloud?: () => void; readingAloud?: boolean }) {
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={styles.scrim} onPress={onClose}>
@@ -553,6 +553,11 @@ export function Actions({ visible, text, p, onClose, onSelect }: { visible: bool
           <Pressable accessibilityRole="button" onPress={onSelect} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
             <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Select text')}</Text>
           </Pressable>
+          {onReadAloud !== undefined ? (
+            <Pressable accessibilityRole="button" onPress={() => { onReadAloud(); onClose() }} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
+              <Text style={[typeScale.settingsRow, { color: p.ink }]}>{readingAloud ? t('Stop reading aloud') : t('Read aloud')}</Text>
+            </Pressable>
+          ) : null}
           <Pressable accessibilityRole="button" onPress={onClose} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
             <Text style={[typeScale.settingsRow, { color: p.ink3 }]}>{t('Cancel')}</Text>
           </Pressable>

@@ -4,7 +4,6 @@ import { test } from 'node:test'
 import {
   appendTranscript,
   createDictationController,
-  runDictation,
   type DictationPermission,
   type DictationSpeechBridge,
   type DictationState,
@@ -17,6 +16,7 @@ const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms
 
 function createMockSpeech() {
   const readyListeners = new Set<(requestId: string) => void>()
+  const levelListeners = new Set<(event: { requestId: string; level: number }) => void>()
   const starts: {
     requestId: string
     resolve: (value: string | null) => void
@@ -42,6 +42,12 @@ function createMockSpeech() {
         readyListeners.delete(listener)
       }
     },
+    onLevel: (listener: (event: { requestId: string; level: number }) => void) => {
+      levelListeners.add(listener)
+      return () => {
+        levelListeners.delete(listener)
+      }
+    },
   }
 
   return {
@@ -50,228 +56,193 @@ function createMockSpeech() {
     get stopCount() { return stopCount },
     get cancelCount() { return cancelCount },
     get readyListenerCount() { return readyListeners.size },
+    get levelListenerCount() { return levelListeners.size },
     emitReady: (requestId: string) => {
       for (const listener of [...readyListeners]) listener(requestId)
+    },
+    emitLevel: (requestId: string, level: number) => {
+      for (const listener of [...levelListeners]) listener({ requestId, level })
     },
   }
 }
 
-test('the composer guards all send paths during dictation and always offers cancel while active', () => {
-  const composer = read('./composer.tsx')
-  assert.match(composer, /const send = \(\) => \{\s*if \(voice\.isActive\(\)\) return/)
-  assert.match(composer, /accessibilityLabel=\{t\('Send'\)\} disabled=\{!ready \|\| dictating\} onPress=\{send\}/)
-  assert.match(composer, /onSubmitEditing=\{sends \? send : undefined\}/)
-  assert.match(composer, /voiceStatus !== null \|\| voiceError !== null \? \(\s*<View style=\{styles\.pickErrorRow\}>[\s\S]*accessibilityLabel=\{voiceError !== null \? t\('Dismiss'\) : t\('Cancel dictation'\)\}[\s\S]*onPress=\{voice\.cancel\}/)
-})
-
-test('leaving the chat or unmounting aborts recognition without changing draft text', () => {
-  const hook = read('./use-dictation.ts')
-  assert.match(hook, /useFocusEffect\(useCallback\(\(\) => cancel, \[cancel\]\)\)/)
-  assert.match(hook, /useEffect\(\(\) => \{[\s\S]*controller\.cancel\(\)/)
-  assert.match(hook, /DeviceEventEmitter\.addListener\('DsBotSpeechReady', listener\)/)
-})
-
-test('Android speech module guards teardown, idempotent stop, ready events, and watchdogs', () => {
-  const kotlin = read('../../../plugins/android-native/DsBotSpeechModule.kt')
-  assert.match(kotlin, /private var stopping = false/)
-  assert.match(kotlin, /fun stop\(\) \{\s*if \(session !== this \|\| stopping\) return\s*stopping = true\s*scheduleTimeout\(FINISHING_TIMEOUT_MS\)\s*runCatching \{ recognizer\.stopListening\(\) \}\.onFailure \{ fail\("failed"\) \}/)
-  assert.match(kotlin, /runCatching \{ recognizer\.cancel\(\) \}/)
-  assert.match(kotlin, /runCatching \{ recognizer\.destroy\(\) \}/)
-  assert.match(kotlin, /next\.scheduleTimeout\(STARTING_TIMEOUT_MS\)/)
-  assert.match(kotlin, /override fun onReadyForSpeech\(params: Bundle\?\) \{\s*if \(session === this && !stopping\) \{\s*clearTimeout\(\)\s*if \(context\.hasActiveReactInstance\(\)\) \{\s*context\.emitDeviceEvent\(READY_EVENT, requestId\)/)
-})
-
-test('cancelling during starting or finishing resets state, clears timers, and ignores late results', async () => {
-  for (const cancelPhase of ['starting', 'finishing'] as const) {
-    const mock = createMockSpeech()
-    const states: DictationState[] = []
-    const transcripts: string[] = []
-    const controller = createDictationController({
-      enabled: true,
-      speech: mock.speech,
-      requestPermission: async (): Promise<DictationPermission> => 'granted',
-      onTranscript: text => transcripts.push(text),
-      onStateChange: next => states.push(next),
-      startingTimeoutMs: 50,
-      finishingTimeoutMs: 50,
-    })
-
-    const run = controller.toggle()
-    await flushMicrotasks()
-    assert.equal(controller.state, 'starting')
-    assert.equal(controller.isActive(), true)
-    assert.equal(mock.starts.length, 1)
-
-    if (cancelPhase === 'finishing') {
-      mock.emitReady(mock.starts[0].requestId)
-      assert.equal(controller.state, 'listening')
-      await controller.toggle()
-      assert.equal(controller.state, 'finishing')
-      assert.equal(mock.stopCount, 1)
-    }
-
-    controller.cancel()
-    assert.equal(controller.state, 'idle')
-    assert.equal(controller.isActive(), false)
-    assert.equal(mock.cancelCount, 1)
-    assert.equal(mock.readyListenerCount, 0)
-
-    // Late ready events, transcripts, and elapsed watchdog windows must not alter state or draft.
-    mock.emitReady(mock.starts[0].requestId)
-    mock.starts[0].resolve('stale spoken text')
-    await run
-    await wait(70)
-    assert.equal(controller.state, 'idle')
-    assert.deepEqual(transcripts, [])
-    assert.equal(states.at(-1), 'idle')
-  }
-})
-
-test('starting watchdog times out stalled recognition and unlocks the composer', async () => {
-  const mock = createMockSpeech()
-  const transcripts: string[] = []
-  const controller = createDictationController({
+function createController(mock: ReturnType<typeof createMockSpeech>, options: {
+  transcribe?: (audio: string) => Promise<string>
+  onTranscript?: (text: string) => void
+  onStateChange?: (state: DictationState) => void
+  onLevel?: (level: number) => void
+  startingTimeoutMs?: number
+  finishingTimeoutMs?: number
+  autoStopMs?: number
+  requestPermission?: () => Promise<DictationPermission>
+} = {}) {
+  return createDictationController({
     enabled: true,
     speech: mock.speech,
-    requestPermission: async () => 'granted',
+    requestPermission: options.requestPermission ?? (async (): Promise<DictationPermission> => 'granted'),
+    transcribe: options.transcribe ?? (async () => '  spoken text  '),
+    onTranscript: options.onTranscript ?? (() => {}),
+    onStateChange: options.onStateChange ?? (() => {}),
+    onLevel: options.onLevel,
+    startingTimeoutMs: options.startingTimeoutMs ?? 100,
+    finishingTimeoutMs: options.finishingTimeoutMs ?? 100,
+    autoStopMs: options.autoStopMs ?? 100_000,
+  })
+}
+
+test('hold to speak: begin, ready, release, transcribe, then append', async () => {
+  const mock = createMockSpeech()
+  const states: DictationState[] = []
+  const transcripts: string[] = []
+  const levels: number[] = []
+  let capturedAudio = ''
+  const controller = createController(mock, {
+    transcribe: async audio => { capturedAudio = audio; return '  hello world  ' },
     onTranscript: text => transcripts.push(text),
-    onStateChange: () => {},
-    startingTimeoutMs: 30,
-    finishingTimeoutMs: 30,
+    onStateChange: state => states.push(state),
+    onLevel: level => levels.push(level),
   })
 
-  const run = controller.toggle()
+  const beginRun = controller.begin()
   await flushMicrotasks()
   assert.equal(controller.state, 'starting')
   assert.equal(controller.isActive(), true)
+  assert.equal(mock.starts.length, 1)
 
-  await wait(50)
-  assert.equal(controller.state, 'failed')
-  assert.equal(controller.isActive(), false)
-  assert.equal(mock.cancelCount, 1)
-  assert.equal(mock.readyListenerCount, 0)
-
-  // Late resolution after timeout cannot inject text or overwrite failure state.
-  mock.starts[0].resolve('late transcript')
-  await run
-  assert.equal(controller.state, 'failed')
-  assert.deepEqual(transcripts, [])
-})
-
-test('reaching listening clears the starting watchdog, and finishing watchdog bounds post-stop stalls', async () => {
-  const mock = createMockSpeech()
-  const transcripts: string[] = []
-  const controller = createDictationController({
-    enabled: true,
-    speech: mock.speech,
-    requestPermission: async () => 'granted',
-    onTranscript: text => transcripts.push(text),
-    onStateChange: () => {},
-    startingTimeoutMs: 30,
-    finishingTimeoutMs: 35,
-  })
-
-  const run = controller.toggle()
-  await flushMicrotasks()
-  assert.equal(controller.state, 'starting')
   mock.emitReady(mock.starts[0].requestId)
   assert.equal(controller.state, 'listening')
+  mock.emitLevel(mock.starts[0].requestId, 0.4)
+  assert.deepEqual(levels, [0.4])
 
-  // Staying in listening past startingTimeoutMs must NOT time out.
-  await wait(55)
-  assert.equal(controller.state, 'listening')
-  assert.equal(controller.isActive(), true)
-  assert.equal(mock.cancelCount, 0)
-
-  // Stopping enters finishing and arms the finishing watchdog.
-  await controller.toggle()
+  const endRun = controller.end()
   assert.equal(controller.state, 'finishing')
   assert.equal(mock.stopCount, 1)
 
-  await wait(55)
-  assert.equal(controller.state, 'failed')
-  assert.equal(controller.isActive(), false)
-  assert.equal(mock.cancelCount, 1)
-
-  mock.starts[0].resolve('too late')
-  await run
-  assert.equal(controller.state, 'failed')
-  assert.deepEqual(transcripts, [])
-})
-
-test('rapid double-tap during listening calls speech.stop() at most once and keeps the transcript', async () => {
-  const mock = createMockSpeech()
-  const transcripts: string[] = []
-  const controller = createDictationController({
-    enabled: true,
-    speech: mock.speech,
-    requestPermission: async () => 'granted',
-    onTranscript: text => transcripts.push(text),
-    onStateChange: () => {},
-    startingTimeoutMs: 100,
-    finishingTimeoutMs: 100,
-  })
-
-  const run = controller.toggle()
-  await flushMicrotasks()
-  mock.emitReady(mock.starts[0].requestId)
-  assert.equal(controller.state, 'listening')
-
-  // Fire two stop toggles back-to-back synchronously before any re-render.
-  const firstStop = controller.toggle()
-  const secondStop = controller.toggle()
-  await Promise.all([firstStop, secondStop])
-
-  assert.equal(mock.stopCount, 1)
-  assert.equal(mock.cancelCount, 0)
-  assert.equal(controller.state, 'finishing')
-  assert.equal(controller.isActive(), true)
-
-  mock.starts[0].resolve('  hello world  ')
-  await run
+  mock.starts[0].resolve('QUJD')
+  await endRun
+  await beginRun
+  assert.equal(capturedAudio, 'QUJD')
   assert.equal(controller.state, 'idle')
   assert.equal(controller.isActive(), false)
   assert.deepEqual(transcripts, ['hello world'])
+  assert.equal(states.at(-1), 'idle')
 })
 
-test('a new session started right after cancel is unaffected by stale events from the previous session', async () => {
+test('a text-free transcript reports no speech and does not change the draft', async () => {
   const mock = createMockSpeech()
   const transcripts: string[] = []
-  const controller = createDictationController({
-    enabled: true,
-    speech: mock.speech,
-    requestPermission: async () => 'granted',
-    onTranscript: text => transcripts.push(text),
-    onStateChange: () => {},
-    startingTimeoutMs: 200,
-    finishingTimeoutMs: 200,
-  })
-
-  const firstRun = controller.toggle()
+  const controller = createController(mock, { transcribe: async () => '   ', onTranscript: text => transcripts.push(text) })
+  const beginRun = controller.begin()
   await flushMicrotasks()
-  const firstStart = mock.starts[0]
-  controller.cancel()
+  mock.emitReady(mock.starts[0].requestId)
+  const endRun = controller.end()
+  mock.starts[0].resolve('QUJD')
+  await endRun
+  await beginRun
+  assert.equal(controller.state, 'no-speech')
+  assert.deepEqual(transcripts, [])
+})
 
-  const secondRun = controller.toggle()
+test('releasing before the microphone is ready cancels instead of sending', async () => {
+  const mock = createMockSpeech()
+  const transcripts: string[] = []
+  const controller = createController(mock, { onTranscript: text => transcripts.push(text) })
+  const beginRun = controller.begin()
   await flushMicrotasks()
-  const secondStart = mock.starts[1]
-  assert.notEqual(secondStart.requestId, firstStart.requestId)
   assert.equal(controller.state, 'starting')
-
-  // Stale ready + resolution from session 1 must not affect session 2.
-  mock.emitReady(firstStart.requestId)
-  assert.equal(controller.state, 'starting')
-  firstStart.resolve('from first session')
-  await firstRun
-  assert.equal(controller.state, 'starting')
-  assert.equal(controller.isActive(), true)
-
-  mock.emitReady(secondStart.requestId)
-  assert.equal(controller.state, 'listening')
-  secondStart.resolve('from second session')
-  await secondRun
+  await controller.end()
+  await beginRun
   assert.equal(controller.state, 'idle')
-  assert.deepEqual(transcripts, ['from second session'])
+  assert.equal(mock.cancelCount, 1)
+  assert.equal(mock.stopCount, 0)
+  assert.equal(mock.readyListenerCount, 0)
+  assert.deepEqual(transcripts, [])
+})
+
+test('cancel clears timers and listeners and ignores a late recording', async () => {
+  const mock = createMockSpeech()
+  const transcripts: string[] = []
+  const controller = createController(mock, { onTranscript: text => transcripts.push(text) })
+  const beginRun = controller.begin()
+  await flushMicrotasks()
+  mock.emitReady(mock.starts[0].requestId)
+  assert.equal(controller.state, 'listening')
+  controller.cancel()
+  assert.equal(controller.state, 'idle')
+  assert.equal(controller.isActive(), false)
+  assert.equal(mock.cancelCount, 1)
+  assert.equal(mock.readyListenerCount, 0)
+  assert.equal(mock.levelListenerCount, 0)
+
+  mock.emitReady(mock.starts[0].requestId)
+  mock.starts[0].resolve('stale audio')
+  await beginRun
+  await wait(30)
+  assert.equal(controller.state, 'idle')
+  assert.deepEqual(transcripts, [])
+})
+
+test('the starting watchdog fails a recording that never becomes ready', async () => {
+  const mock = createMockSpeech()
+  const controller = createController(mock, { startingTimeoutMs: 25 })
+  const run = controller.begin()
+  await flushMicrotasks()
+  await wait(45)
+  assert.equal(controller.state, 'failed')
+  assert.equal(controller.isActive(), false)
+  assert.equal(mock.cancelCount, 1)
+
+  mock.starts[0].resolve('late audio')
+  await run
+  assert.equal(controller.state, 'failed')
+})
+
+test('hitting the maximum duration ends the recording and transcribes it', async () => {
+  const mock = createMockSpeech()
+  const transcripts: string[] = []
+  const controller = createController(mock, {
+    autoStopMs: 20,
+    transcribe: async () => 'long answer',
+    onTranscript: text => transcripts.push(text),
+  })
+  const beginRun = controller.begin()
+  await flushMicrotasks()
+  mock.emitReady(mock.starts[0].requestId)
+  await wait(45)
+  assert.equal(controller.state, 'finishing')
+  assert.equal(mock.stopCount, 1)
+  mock.starts[0].resolve('QUJD')
+  await wait(10)
+  await beginRun
+  assert.equal(controller.state, 'idle')
+  assert.deepEqual(transcripts, ['long answer'])
+})
+
+test('a transcription failure unlocks the composer with failed state', async () => {
+  const mock = createMockSpeech()
+  const controller = createController(mock, { transcribe: async () => { throw new Error('host said no') } })
+  const beginRun = controller.begin()
+  await flushMicrotasks()
+  mock.emitReady(mock.starts[0].requestId)
+  const endRun = controller.end()
+  mock.starts[0].resolve('QUJD')
+  await endRun
+  await beginRun
+  assert.equal(controller.state, 'failed')
+  assert.equal(controller.isActive(), false)
+})
+
+test('a microphone permission refusal never starts the recorder', async () => {
+  for (const [permission, expected] of [
+    ['denied', 'permission-denied'],
+    ['never_ask_again', 'permission-blocked'],
+  ] as const) {
+    const mock = createMockSpeech()
+    const controller = createController(mock, { requestPermission: async () => permission })
+    await controller.begin()
+    assert.equal(controller.state, expected)
+    assert.equal(mock.starts.length, 0)
+  }
 })
 
 test('dictation appends to the current draft without trimming any typed text', () => {
@@ -281,71 +252,37 @@ test('dictation appends to the current draft without trimming any typed text', (
   assert.equal(appendTranscript('  Draft ', '  '), '  Draft ')
 })
 
-const input = () => ({
-  isAvailable: async () => true,
-  requestPermission: async () => 'granted' as const,
-  transcribe: async () => '  spoken text  ',
-  signal: new AbortController().signal,
+test('the composer uses hold-to-speak and the Host speech endpoint', () => {
+  const composer = read('./composer.tsx')
+  assert.match(composer, /const send = \(\) => \{\s*if \(voice\.isActive\(\)\) return/)
+  assert.match(composer, /accessibilityLabel=\{t\('Send'\)\} disabled=\{!ready \|\| dictating\} onPress=\{send\}/)
+  assert.match(composer, /t\('Hold to speak'\)/)
+  assert.match(composer, /t\('Release to cancel'\)/)
+  assert.match(composer, /t\('Release to send'\)/)
+  assert.match(composer, /t\('Switch to keyboard'\)/)
+  assert.match(composer, /\/ 2:00/)
+  assert.match(composer, /call\('speech-transcribe', \{ audioBase64 \}\)/)
+  assert.match(composer, /onPressIn=\{event => \{/)
+  assert.match(composer, /onPressOut=\{\(\) => \{/)
+  assert.match(composer, /onTouchMove=\{event => \{/)
 })
 
-test('only a final non-empty speech result yields text to add to the draft', async () => {
-  const options = input()
-  assert.deepEqual(await runDictation(options), { kind: 'transcript', text: 'spoken text' })
-  assert.deepEqual(await runDictation({ ...options, transcribe: async () => '  ' }), { kind: 'no-speech' })
-  assert.deepEqual(await runDictation({ ...options, transcribe: async () => null }), { kind: 'cancelled' })
+test('leaving the chat or unmounting aborts the recording', () => {
+  const hook = read('./use-dictation.ts')
+  assert.match(hook, /useFocusEffect\(useCallback\(\(\) => cancel, \[cancel\]\)\)/)
+  assert.match(hook, /controller\.cancel\(\)/)
+  assert.match(hook, /DeviceEventEmitter\.addListener\('DsBotSpeechReady', listener\)/)
+  assert.match(hook, /DeviceEventEmitter\.addListener\('DsBotSpeechLevel', listener\)/)
 })
 
-test('unavailable recognition does not request a microphone permission', async () => {
-  assert.deepEqual(await runDictation({
-    ...input(),
-    isAvailable: async () => false,
-    requestPermission: async () => assert.fail('unexpected permission request'),
-  }), { kind: 'unavailable' })
-})
-
-test('Android denial and permanently blocked access give distinct errors without recording', async () => {
-  for (const [permission, kind] of [
-    ['denied', 'permission-denied'],
-    ['never_ask_again', 'permission-blocked'],
-  ] as const) {
-    assert.deepEqual(await runDictation({
-      ...input(),
-      requestPermission: async () => permission,
-      transcribe: async () => assert.fail('unexpected recognition start'),
-    }), { kind })
-  }
-})
-
-test('native recognition failures do not yield text', async () => {
-  for (const code of ['permission-denied', 'no-speech', 'unavailable', 'failed']) {
-    assert.deepEqual(await runDictation({
-      ...input(),
-      transcribe: async () => { throw Object.assign(new Error('speech error'), { code }) },
-    }), { kind: code })
-  }
-})
-
-test('cancelling while permission is pending prevents recognition', async () => {
-  const request = new AbortController()
-  assert.deepEqual(await runDictation({
-    ...input(),
-    signal: request.signal,
-    requestPermission: async () => {
-      request.abort()
-      return 'granted'
-    },
-    transcribe: async () => assert.fail('unexpected recognition start after cancellation'),
-  }), { kind: 'cancelled' })
-})
-
-test('a final transcript arriving after cancellation cannot be added to the draft', async () => {
-  const request = new AbortController()
-  assert.deepEqual(await runDictation({
-    ...input(),
-    signal: request.signal,
-    transcribe: async () => {
-      request.abort()
-      return 'stale transcript'
-    },
-  }), { kind: 'cancelled' })
+test('the Android speech module records PCM16 at 16 kHz and plays a synthesized WAV', () => {
+  const kotlin = read('../../../plugins/android-native/DsBotSpeechModule.kt')
+  assert.match(kotlin, /private const val SAMPLE_RATE = 16000/)
+  assert.match(kotlin, /AudioRecord\.Builder\(\)/)
+  assert.match(kotlin, /setAudioSource\(MediaRecorder\.AudioSource\.MIC\)/)
+  assert.match(kotlin, /private const val LEVEL_EVENT = "DsBotSpeechLevel"/)
+  assert.match(kotlin, /fun speak\(audioBase64: String, promise: Promise\)/)
+  assert.match(kotlin, /fun stopSpeaking\(\)/)
+  assert.match(kotlin, /private fun wavBytes\(pcm: ByteArray\): ByteArray/)
+  assert.ok(!kotlin.includes('SpeechRecognizer'), 'Android recognizer must not be used')
 })

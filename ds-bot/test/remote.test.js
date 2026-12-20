@@ -350,7 +350,7 @@ test('createRemoteService serves dsBot/call and dsBot/feed through real DSH Type
 
   // 3. Computer-only endpoints (`phone-*`, `mcp-*`, `folder-pick`, `session-*`, `speech-*`) are refused before reaching channelCall
   const beforeRefusedCount = received.length
-  for (const forbidden of ['phone-set', 'phone-pair', 'phone-pair-cancel', 'phone-remove', 'mcp-set', 'mcp-token', 'folder-pick', 'session-page', 'speech-catalog', 'speech-configure', 'speech-prepare', 'speech-cancel', 'speech-transcribe']) {
+  for (const forbidden of ['phone-set', 'phone-pair', 'phone-pair-cancel', 'phone-remove', 'mcp-set', 'mcp-token', 'folder-pick', 'session-page', 'speech-catalog', 'speech-configure', 'speech-prepare', 'speech-cancel']) {
     const refused = await gateway.dispatchRpc(
       `${RPC_NAMESPACE}/call`,
       { args: { endpoint: forbidden, payload: { on: false } } },

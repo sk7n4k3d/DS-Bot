@@ -100,6 +100,17 @@ export function MicIcon({ size = 20, color }: IconProps) {
     h(Rect, { x: 7, y: 2, width: 6, height: 10, rx: 3 }),
     h(Path, { d: 'M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v3m-3 0h6' }))
 }
+export function KeyboardIcon({ size = 20, color }: IconProps) {
+  const { p } = useTheme()
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: use(color, p.ink2), strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h(Rect, { x: 2.5, y: 5.5, width: 15, height: 9, rx: 2 }),
+    h(Path, { d: 'M5.5 8.5h.01M8 8.5h.01M10.5 8.5h.01M13 8.5h.01M5.5 11.5h9' }))
+}
+export function WaveformIcon({ size = 20, color }: IconProps) {
+  const { p } = useTheme()
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: use(color, p.ink2), strokeWidth: 1.6, strokeLinecap: 'round' },
+    h(Path, { d: 'M3 10h.01M5.5 7v6M8 4.5v11M10.5 7.5v5M13 5.5v9M15.5 8v4M18 10h.01' }))
+}
 export function DotsIcon({ size = 20, color }: IconProps) {
   const { p } = useTheme()
   return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: use(color, p.ink2), strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' },

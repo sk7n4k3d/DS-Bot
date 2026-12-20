@@ -6,7 +6,7 @@ Design: [docs/plans/2026-10-24-mobile-app.md](../docs/plans/2026-10-24-mobile-ap
 
 Pair by scanning the QR code in DS Bot's **Settings → Connect → Phone**. Install dependencies in [`../link`](../link) (`npm ci --prefix ../link`) before building or testing.
 
-On Android, tap the microphone in a chat to dictate a draft. The app asks for microphone access when you first use it. Android's configured speech service transcribes the audio and may use its own online service; DS Bot does not send the audio to your paired computer. The transcript is appended to the editable draft and is not sent until you tap Send.
+On Android, tap the waveform button in a chat to switch the composer to **Hold to speak**. Hold the bar to record; the screen shows the timer and a waveform, and sliding up cancels. Releasing sends the recorded 16 kHz WAV to the paired computer's own speech-to-text service (`speech-transcribe`) and appends the transcript to the editable draft, which is not sent until you tap Send. Long-press a message and choose **Read aloud** to hear it through the computer's speech-synthesis service (`speech-synthesize`).
 
 Use `wss://` for Relay Servers by default. On Android, a `ws://` pairing address must use a private address, an IPv4 link-local address, or loopback. Use it only on a trusted LAN or VPN, and specify the actual WebSocket endpoint (the Android client does not follow redirects). The phone-to-computer link stays end-to-end encrypted, but without TLS observers on the network can see or interfere with the relay connection and its control traffic. HTTP `fetch()` and `<Image>` requests on Android remain restricted to HTTPS (plus loopback, and private/emulator hosts in debug builds for Metro), blocking HTTPS-to-HTTP redirect downgrades.
 

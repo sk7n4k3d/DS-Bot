@@ -47,7 +47,7 @@ export const TEAM_ENDPOINTS = new Set([
   'secret-unlock', 'secret-update', 'section-delete', 'section-order',
   'section-save', 'send', 'set-chat-background', 'set-flags',
   'set-main', 'set-prefs', 'side-ask', 'side-cancel',
-  'side-close', 'side-new', 'stage-file', 'stage-image',
+  'side-close', 'side-new', 'speech-synthesize', 'speech-transcribe', 'stage-file', 'stage-image',
   'stage-upload-abort', 'stage-upload-chunk', 'stage-upload-finish', 'stage-upload-start',
   'state', 'stop-agent', 'stop-chat', 'stop-member-work',
   'stop-room-work', 'stop-subagent', 'task-cancel', 'task-note', 'team-workspace',
@@ -105,7 +105,9 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*
 // endpoint stays computer-only even if it is accidentally added to the team set.
-export const TEAM_COMPUTER_PREFIX_EXCEPTIONS = new Set(['computer-stop', 'computer-app-answer'])
+// `speech-transcribe` and `speech-synthesize` run the Host's speech services for the
+// phone's own voice input and read-aloud; every other speech-* setting stays here.
+export const TEAM_COMPUTER_PREFIX_EXCEPTIONS = new Set(['computer-stop', 'computer-app-answer', 'speech-transcribe', 'speech-synthesize'])
 
 // Endpoint families whose whole purpose is this computer: pairing, raw Session logs
 // and desktop session controls, background jobs, external API tokens, MCP setup,

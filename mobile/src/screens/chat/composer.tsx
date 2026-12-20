@@ -8,7 +8,7 @@ import { useTeam } from '../../team/context.tsx'
 import { abortStagedAttachment, formatBytes, uploadAttachment, type PickedAttachment, type UploadedStage } from '../../team/upload.ts'
 import { noteInput } from '../../ui/avatar/host.ts'
 import { isZh, t } from '../../ui/i18n.ts'
-import { ArrowUpIcon, CloseIcon, FileIcon, ImageIcon, MicIcon, PeopleIcon, PlusIcon, StopIcon } from '../../ui/icons.tsx'
+import { ArrowUpIcon, CloseIcon, FileIcon, ImageIcon, KeyboardIcon, PeopleIcon, PlusIcon, StopIcon, WaveformIcon } from '../../ui/icons.tsx'
 import { Avatar } from '../../ui/marks.tsx'
 import { radius, shadow, type as typeScale, type Palette } from '../../ui/tokens.ts'
 import { enterHandler, submitProps } from './composer.enter'
@@ -402,24 +402,40 @@ export function Composer({
     setCaret(nextPos)
   }
 
-  const voice = useDictation(transcript => {
-    const next = appendTranscript(textRef.current, transcript)
-    changeText(next, next.length)
-    setPendingSelection({ start: next.length, end: next.length })
-  })
+  const voice = useDictation(
+    transcript => {
+      const next = appendTranscript(textRef.current, transcript)
+      changeText(next, next.length)
+      setPendingSelection({ start: next.length, end: next.length })
+      setVoiceMode(false)
+    },
+    async (audioBase64: string) => {
+      const answer = await call('speech-transcribe', { audioBase64 }) as { text?: unknown } | null
+      return typeof answer?.text === 'string' ? answer.text : ''
+    },
+  )
+  const [voiceMode, setVoiceMode] = useState(false)
+  const [voiceCancelArmed, setVoiceCancelArmed] = useState(false)
+  const [voiceLevels, setVoiceLevels] = useState<number[]>([])
+  const voiceStartY = useRef<number | null>(null)
   const listening = voice.state === 'listening'
   const voiceBusy = voice.state === 'requesting' || voice.state === 'starting' || voice.state === 'finishing'
   const dictating = listening || voiceBusy
-  const voiceStatus = listening ? t('Listening… Tap the mic to finish.')
-    : voice.state === 'requesting' || voice.state === 'starting' ? t('Starting voice input…')
+  const voiceStatus = voice.state === 'requesting' || voice.state === 'starting' ? t('Starting voice input…')
     : voice.state === 'finishing' ? t('Transcribing…')
     : null
-  const voiceError = voice.state === 'permission-denied' ? t('Microphone permission denied. Tap the mic to try again.')
+  const voiceError = voice.state === 'permission-denied' ? t('Microphone permission denied.')
     : voice.state === 'permission-blocked' ? t('Allow microphone access in Android Settings to use voice input.')
-    : voice.state === 'unavailable' ? t('Android speech recognition is unavailable.')
-    : voice.state === 'no-speech' ? t('No speech recognized. Tap the mic to try again.')
-    : voice.state === 'failed' ? t('Voice input failed. Tap the mic to try again.')
+    : voice.state === 'unavailable' ? t('Voice input is unavailable.')
+    : voice.state === 'no-speech' ? t('No speech recognized.')
+    : voice.state === 'failed' ? t('Voice input failed.')
     : null
+  useEffect(() => {
+    if (listening) setVoiceLevels(prev => [...prev.slice(-27), voice.level])
+  }, [voice.level, listening])
+  useEffect(() => {
+    if (!dictating) setVoiceCancelArmed(false)
+  }, [dictating])
 
   const mentionBots = useMemo(
     () => mentionCandidates({ chatKind, bot, room, bots }),
@@ -821,70 +837,135 @@ export function Composer({
               <PlusIcon size={20} color={menuOpen ? p.accent : p.ink2} />
             </Pressable>
           ) : null}
-          <TextInput
-            ref={inputRef}
-            value={text}
-            selection={pendingSelection}
-            onChangeText={next => { noteInput(); changeText(next) }}
-            onSelectionChange={event => {
-              const end = event.nativeEvent.selection.end
-              caretRef.current = end
-              setCaret(end)
-              if (pendingSelection !== undefined && end === pendingSelection.end) setPendingSelection(undefined)
-            }}
-            onFocus={() => { if (menuOpen) setMenuOpen(false) }}
-            onBlur={clearPendingEnterRelease}
-            placeholder={t('Message {name}', { name })}
-            placeholderTextColor={p.ink3}
-            multiline
-            {...submitProps(sends)}
-            onKeyPress={enterHandler(
-              sends,
-              send,
-              pickerOpen
-                ? () => {
-                    const fresh = pickerItemsFor(textRef.current, caretRef.current)
-                    if (fresh.items.length === 0 || composerTriggerKey(fresh.trigger) === dismissedTrigger) {
-                      if (sends) send()
-                      return
-                    }
-                    enterReleasePendingRef.current = true
-                    setAwaitEnterRelease(true)
-                    pickCandidate(fresh.items[0])
-                  }
-                : undefined,
-              () => enterReleasePendingRef.current || awaitEnterRelease,
-              pickerOpen
-                ? () => setDismissedTrigger(composerTriggerKey(activeComposerTrigger(textRef.current, caretRef.current, { mentionBots })))
-                : undefined,
-            )}
-            onSubmitEditing={sends ? send : undefined}
-            style={[styles.input, { color: p.ink, paddingLeft: canAttach ? 2 : 6 }]}
-            accessibilityLabel={t('Message {name}', { name })}
-          />
-          {Platform.OS === 'android' ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={listening ? t('Finish voice input') : t('Start voice input')}
-              accessibilityState={{ busy: voiceBusy, disabled: voiceBusy, selected: listening }}
-              disabled={voiceBusy}
-              onPress={() => void voice.toggle()}
-              style={[styles.attach, listening && { backgroundColor: p.hover, borderRadius: radius.composerLong }]}
-            >
-              {listening ? <StopIcon size={18} color={p.accent} /> : <MicIcon size={19} color={voiceBusy ? p.ink3 : p.ink2} />}
-            </Pressable>
-          ) : null}
-          {running && canStop && !ready
-            ? <Pressable accessibilityRole="button" accessibilityLabel={t('Stop')} onPress={onStop} hitSlop={6}
-                style={[styles.send, { backgroundColor: p.accent }]}>
-                <StopIcon size={14} />
+          {Platform.OS === 'android' && voiceMode ? (
+            <>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={listening ? t('Release to send') : t('Hold to speak')}
+                accessibilityState={{ busy: voiceBusy }}
+                onPressIn={event => {
+                  voiceStartY.current = event.nativeEvent.pageY
+                  setVoiceCancelArmed(false)
+                  setVoiceLevels([])
+                  void voice.begin()
+                }}
+                onPressOut={() => {
+                  if (voiceCancelArmed) voice.cancel()
+                  else void voice.end()
+                  setVoiceCancelArmed(false)
+                  voiceStartY.current = null
+                }}
+                onTouchMove={event => {
+                  const start = voiceStartY.current
+                  const y = event.nativeEvent.touches[0]?.pageY
+                  if (start !== null && y !== undefined) setVoiceCancelArmed(start - y > 70)
+                }}
+                style={[styles.holdBar, { backgroundColor: p.hover, borderColor: voiceCancelArmed ? p.danger : p.line2 }]}
+              >
+                {listening ? (
+                  <View style={styles.holdRecording}>
+                    <Text style={[typeScale.small, { color: voiceCancelArmed ? p.danger : p.ink, fontWeight: '600' }]}>
+                      {voiceCancelArmed ? t('Release to cancel') : t('Release to send')}
+                    </Text>
+                    <Text style={[typeScale.caption, { color: p.ink2 }]}>{`${formatClock(voice.elapsedMs)} / 2:00`}</Text>
+                    <VoiceWaveform levels={voiceLevels} color={p.accent} />
+                    <Text style={[typeScale.caption, { color: p.ink3 }]}>{t('Slide up to cancel')}</Text>
+                  </View>
+                ) : (
+                  <Text style={[typeScale.settingsRow, { color: p.ink, fontWeight: '600' }]}>
+                    {voiceBusy ? t('Starting voice input…') : t('Hold to speak')}
+                  </Text>
+                )}
               </Pressable>
-            : <Pressable accessibilityRole="button" accessibilityLabel={t('Send')} disabled={!ready || dictating} onPress={send} hitSlop={6}
-                style={[styles.send, { backgroundColor: p.accent, opacity: ready && !dictating ? 1 : 0.35 }]}>
-                <ArrowUpIcon size={18} />
-              </Pressable>}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('Switch to keyboard')}
+                disabled={dictating}
+                onPress={() => setVoiceMode(false)}
+                style={styles.attach}
+              >
+                <KeyboardIcon size={20} color={dictating ? p.ink3 : p.ink2} />
+              </Pressable>
+            </>
+          ) : (
+            <>
+              <TextInput
+                ref={inputRef}
+                value={text}
+                selection={pendingSelection}
+                onChangeText={next => { noteInput(); changeText(next) }}
+                onSelectionChange={event => {
+                  const end = event.nativeEvent.selection.end
+                  caretRef.current = end
+                  setCaret(end)
+                  if (pendingSelection !== undefined && end === pendingSelection.end) setPendingSelection(undefined)
+                }}
+                onFocus={() => { if (menuOpen) setMenuOpen(false) }}
+                onBlur={clearPendingEnterRelease}
+                placeholder={t('Message {name}', { name })}
+                placeholderTextColor={p.ink3}
+                multiline
+                {...submitProps(sends)}
+                onKeyPress={enterHandler(
+                  sends,
+                  send,
+                  pickerOpen
+                    ? () => {
+                        const fresh = pickerItemsFor(textRef.current, caretRef.current)
+                        if (fresh.items.length === 0 || composerTriggerKey(fresh.trigger) === dismissedTrigger) {
+                          if (sends) send()
+                          return
+                        }
+                        enterReleasePendingRef.current = true
+                        setAwaitEnterRelease(true)
+                        pickCandidate(fresh.items[0])
+                      }
+                    : undefined,
+                  () => enterReleasePendingRef.current || awaitEnterRelease,
+                  pickerOpen
+                    ? () => setDismissedTrigger(composerTriggerKey(activeComposerTrigger(textRef.current, caretRef.current, { mentionBots })))
+                    : undefined,
+                )}
+                onSubmitEditing={sends ? send : undefined}
+                style={[styles.input, { color: p.ink, paddingLeft: canAttach ? 2 : 6 }]}
+                accessibilityLabel={t('Message {name}', { name })}
+              />
+              {Platform.OS === 'android' ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('Start voice input')}
+                  onPress={() => setVoiceMode(true)}
+                  style={styles.attach}
+                >
+                  <WaveformIcon size={20} color={p.ink2} />
+                </Pressable>
+              ) : null}
+              {running && canStop && !ready
+                ? <Pressable accessibilityRole="button" accessibilityLabel={t('Stop')} onPress={onStop} hitSlop={6}
+                    style={[styles.send, { backgroundColor: p.accent }]}>
+                    <StopIcon size={14} />
+                  </Pressable>
+                : <Pressable accessibilityRole="button" accessibilityLabel={t('Send')} disabled={!ready || dictating} onPress={send} hitSlop={6}
+                    style={[styles.send, { backgroundColor: p.accent, opacity: ready && !dictating ? 1 : 0.35 }]}>
+                    <ArrowUpIcon size={18} />
+                  </Pressable>}
+            </>
+          )}
         </View>
       </View>
+    </View>
+  )
+}
+
+const formatClock = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor((ms % 60000) / 1000)).padStart(2, '0')}`
+
+function VoiceWaveform({ levels, color }: { levels: number[]; color: string }) {
+  const bars = levels.length === 0 ? [0.08, 0.16, 0.1, 0.22, 0.12, 0.18, 0.09] : levels
+  return (
+    <View style={styles.waveform} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      {bars.map((level, index) => (
+        <View key={index} style={[styles.waveBar, { height: 3 + Math.round(Math.min(1, level) * 26), backgroundColor: color }]} />
+      ))}
     </View>
   )
 }
@@ -903,6 +984,10 @@ const styles = StyleSheet.create({
   attachMenuDivider: { width: StyleSheet.hairlineWidth, height: 18 },
   card: { marginHorizontal: 12, paddingHorizontal: 7.5, paddingVertical: 7.5, borderWidth: 0.5, ...shadow(1) },
   line: { flexDirection: 'row', alignItems: 'flex-end' },
+  holdBar: { flex: 1, minHeight: 44, borderRadius: radius.composerLong, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center', paddingVertical: 6, paddingHorizontal: 12 },
+  holdRecording: { alignItems: 'center', gap: 2 },
+  waveform: { flexDirection: 'row', alignItems: 'center', gap: 2, height: 28 },
+  waveBar: { width: 3, borderRadius: 2 },
   attachments: { gap: 10, paddingHorizontal: 6, paddingTop: 8, paddingBottom: 8, alignItems: 'center' },
   thumbWrap: { position: 'relative' },
   photoBox: { width: 64, height: 64, borderRadius: 12, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth },

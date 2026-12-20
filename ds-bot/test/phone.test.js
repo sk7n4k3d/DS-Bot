@@ -308,7 +308,7 @@ test('the host enforces a default-deny browser allowlist across every channel ro
   assert.equal(BROWSER_ALLOWED.has('session-page'), false)
   assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, 'job-list').message, 'Background jobs are available on the computer')
   assert.equal(sessionControlRoutes.length >= 10, true, 'session-controls routes are included in remote boundary checks')
-  for (const localOnly of ['job-list', 'job-read', 'job-kill', ...sessionControlRoutes, 'workspace-list', 'workspace-read', 'workspace-changes', 'terminal-open', 'terminal-read', 'engine-settings-list', 'engine-settings-mutate', 'engine-account-state', 'speech-catalog', 'speech-configure', 'speech-prepare', 'speech-cancel', 'speech-transcribe', 'telemetry-status', 'telemetry-update', 'telemetry-reset-id', 'telemetry-clear-log', 'telemetry-client-error']) {
+  for (const localOnly of ['job-list', 'job-read', 'job-kill', ...sessionControlRoutes, 'workspace-list', 'workspace-read', 'workspace-changes', 'terminal-open', 'terminal-read', 'engine-settings-list', 'engine-settings-mutate', 'engine-account-state', 'speech-catalog', 'speech-configure', 'speech-prepare', 'speech-cancel', 'telemetry-status', 'telemetry-update', 'telemetry-reset-id', 'telemetry-clear-log', 'telemetry-client-error']) {
     assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, localOnly).code, 'bot/refused')
     assert.equal(remoteAccessError({ deviceId: 'x', kind: 'browser' }, localOnly).code, 'bot/refused')
     assert.equal(BROWSER_ALLOWED.has(localOnly), false)
@@ -453,14 +453,19 @@ test('a phone write that moved the team carries the new state in its reply', asy
   assert.equal(failed.ok, false)
   assert.equal(failed.state, undefined)
 
-  // Phone link refuses plugins-* and speech-* endpoints and strips `data` from `folders`.
+  // Phone link refuses plugins-* and the speech settings endpoints, but the phone runs
+  // the Host's own voice input and read-aloud through speech-transcribe/speech-synthesize.
   const pluginDenied = await link.client.rpc('bot', { endpoint: 'plugins-install', payload: { id: 'x' } })
   assert.equal(pluginDenied.ok, false)
   assert.equal(pluginDenied.error.code, 'bot/refused')
-  for (const speechEndpoint of ['speech-catalog', 'speech-configure', 'speech-prepare', 'speech-cancel', 'speech-transcribe']) {
+  for (const speechEndpoint of ['speech-catalog', 'speech-configure', 'speech-prepare', 'speech-cancel']) {
     const speechDenied = await link.client.rpc('bot', { endpoint: speechEndpoint, payload: {} })
     assert.equal(speechDenied.ok, false, `${speechEndpoint} must be refused over phone link`)
     assert.equal(speechDenied.error.code, 'bot/refused')
+  }
+  for (const speechEndpoint of ['speech-transcribe', 'speech-synthesize']) {
+    const speechAllowed = await link.client.rpc('bot', { endpoint: speechEndpoint, payload: {} })
+    assert.notEqual(speechAllowed.error?.code, 'bot/refused', `${speechEndpoint} must reach the Host for a paired phone`)
   }
   const localFolders = await desk.call('folders', {})
   assert.equal(typeof localFolders.value.data, 'string')

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ActivityIndicator, Animated, AppState, Dimensions, FlatList, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, StyleSheet, Text, View, ScrollView, type ListRenderItem } from 'react-native'
+import { ActivityIndicator, Animated, AppState, Dimensions, FlatList, KeyboardAvoidingView, Linking, Modal, NativeModules, Platform, Pressable, StyleSheet, Text, View, ScrollView, type ListRenderItem } from 'react-native'
 import { useReducedMotion } from 'react-native-reanimated'
 import { useIsFocused, useNavigation } from '@react-navigation/native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -375,6 +375,29 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const streamStore = useMemo(() => streamingStoreFor(sessionId), [sessionId])
   const streamActive = useSyncExternalStore(streamStore.subscribeActive, streamStore.getActive)
 
+  // While an answer streams in, its growing bubble must keep the list pinned to the
+  // bottom as long as the user has not scrolled away. Token pushes are coalesced to
+  // one scroll per frame: the text channel fires on every token.
+  const scrollFollowFrame = useRef<number | null>(null)
+  useEffect(() => {
+    const follow = () => {
+      if (offsetRef.current > 120) return
+      if (scrollFollowFrame.current !== null) return
+      scrollFollowFrame.current = requestAnimationFrame(() => {
+        scrollFollowFrame.current = null
+        if (offsetRef.current <= 120) list.current?.scrollToOffset({ offset: 0, animated: false })
+      })
+    }
+    const offText = streamStore.subscribeText(follow)
+    const offActive = streamStore.subscribeActive(() => { if (streamStore.getActive()) follow() })
+    return () => {
+      offText()
+      offActive()
+      if (scrollFollowFrame.current !== null) cancelAnimationFrame(scrollFollowFrame.current)
+      scrollFollowFrame.current = null
+    }
+  }, [streamStore])
+
   // The in-memory draft store of this chat's interactive cards (questions and view
   // inputs) and the wipe registry of its secret fields: both die with the chat.
   const drafts = useMemo<Drafts>(() => new Map(), [chatKey])
@@ -466,6 +489,33 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const width = Math.min(100, Math.max(50, team?.prefs?.width ?? 80))
   const [chatWidth, setChatWidth] = useState(() => Math.max(0, Dimensions.get('window').width - 24))
   const [menuText, setMenuText] = useState<string | null>(null)
+  const [readingAloud, setReadingAloud] = useState<string | null>(null)
+  const readAloudSeq = useRef(0)
+  const stopReadingAloud = useCallback(() => {
+    readAloudSeq.current += 1
+    setReadingAloud(null)
+    if (Platform.OS === 'android') NativeModules.DsBotSpeech?.stopSpeaking?.()
+  }, [])
+  const readAloud = useCallback(async (text: string) => {
+    if (Platform.OS !== 'android' || text.trim() === '') return
+    const speech = NativeModules.DsBotSpeech as { speak?: (audioBase64: string) => Promise<unknown> } | undefined
+    if (speech?.speak === undefined) return
+    stopReadingAloud()
+    const seq = readAloudSeq.current
+    setReadingAloud(text)
+    try {
+      const answer = await call('speech-synthesize', { text }) as { audioBase64?: unknown } | null
+      if (seq !== readAloudSeq.current) return
+      const audioBase64 = typeof answer?.audioBase64 === 'string' ? answer.audioBase64 : ''
+      if (audioBase64 === '') throw new Error('Speech synthesis returned no audio')
+      await speech.speak(audioBase64)
+    } catch {
+      // The pill clears and the sheet can try again; a Host refusal needs no state of its own.
+    } finally {
+      if (seq === readAloudSeq.current) setReadingAloud(null)
+    }
+  }, [call, stopReadingAloud])
+  useEffect(() => () => stopReadingAloud(), [stopReadingAloud])
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [modelPickerBusy, setModelPickerBusy] = useState(false)
   useEffect(() => { setModelPickerOpen(false); setModelPickerBusy(false) }, [chatKey])
@@ -1165,6 +1215,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
             <ArrowDownIcon size={16} color={unreadBelow > 0 ? p.accentInk : p.ink2} />
           </Pressable>
         ) : null}
+        {readingAloud !== null ? <ChatAlertToast text={t('Reading aloud · tap to stop')} p={p} onClose={stopReadingAloud} /> : null}
       </View>
       {activity.entry !== null ? <ActionRow bot={activity.entry.bot} doing={activity.entry.doing} state={activity.entry.state} p={p} dark={dark} active={activity.visible} opacity={activityOpacity} /> : null}
       <Composer
@@ -1196,6 +1247,8 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         dark={dark}
       />
       <Actions visible={menuText !== null} text={menuText ?? ''} p={p}
+        readingAloud={readingAloud !== null && readingAloud === menuText}
+        onReadAloud={() => { if (readingAloud !== null && readingAloud === menuText) stopReadingAloud(); else void readAloud(menuText ?? '') }}
         onClose={() => setMenuText(null)}
         onSelect={() => { setReaderTitle(null); setReaderText(menuText); setMenuText(null) }} />
       <Modal visible={readerText !== null} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setReaderText(null)}>
