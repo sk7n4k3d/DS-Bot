@@ -41,6 +41,7 @@ import {
   type DraftSnapshot,
 } from './draft-text.ts'
 import { useDictation } from './use-dictation.ts'
+import { useLiveVoice } from './use-live-voice.ts'
 
 export interface DraftAttachmentHandle {
   uploadId?: string
@@ -458,6 +459,16 @@ export function Composer({
     : voice.state === 'no-speech' ? t('No speech recognized.')
     : voice.state === 'failed' ? t('Voice input failed.')
     : null
+  const live = useLiveVoice(async () => {
+    const info = await call('realtime-info', {}) as { url?: unknown; token?: unknown } | null
+    if (typeof info?.url === 'string' && typeof info?.token === 'string') return { url: info.url, token: info.token }
+    return null
+  })
+  const liveActive = live.state === 'starting' || live.state === 'live'
+  const liveStatus = live.state === 'starting' ? t('Connecting live voice…')
+    : live.state === 'live' ? t('Live voice is on — just talk')
+    : live.state === 'failed' ? t('Live voice failed.')
+    : null
   useEffect(() => {
     if (listening) setVoiceLevels(prev => [...prev.slice(-27), voice.level])
   }, [voice.level, listening])
@@ -783,6 +794,22 @@ export function Composer({
             </Pressable>
           </View>
         ) : null}
+        {liveStatus !== null ? (
+          <View style={styles.pickErrorRow}>
+            <Text accessibilityLiveRegion="polite" style={[typeScale.small, { color: live.state === 'failed' ? p.danger : p.accent, flex: 1, minWidth: 0 }]}>
+              {liveStatus}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('Stop live voice')}
+              hitSlop={8}
+              onPress={live.stop}
+              style={styles.pickErrorClose}
+            >
+              <CloseIcon size={12} color={p.ink3} />
+            </Pressable>
+          </View>
+        ) : null}
         {voiceTranscript !== null ? (
           <View style={[styles.voiceBubble, { backgroundColor: p.hover, borderColor: p.line2 }]}>
             <Pressable accessibilityRole="button" accessibilityLabel={t('Send transcript')}
@@ -989,14 +1016,24 @@ export function Composer({
                 accessibilityLabel={t('Message {name}', { name })}
               />
               {Platform.OS === 'android' ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t('Start voice input')}
-                  onPress={() => setVoiceMode(true)}
-                  style={styles.attach}
-                >
-                  <WaveformIcon size={20} color={p.ink2} />
-                </Pressable>
+                <>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('Start voice input')}
+                    onPress={() => setVoiceMode(true)}
+                    style={styles.attach}
+                  >
+                    <WaveformIcon size={20} color={p.ink2} />
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={liveActive ? t('Stop live voice') : t('Start live voice')}
+                    onPress={() => { if (liveActive) live.stop(); else void live.start() }}
+                    style={styles.attach}
+                  >
+                    <Text style={[typeScale.caption, { color: liveActive ? p.accent : p.ink2, fontWeight: '700' }]}>{t('Live')}</Text>
+                  </Pressable>
+                </>
               ) : null}
               {running && canStop && !ready
                 ? <Pressable accessibilityRole="button" accessibilityLabel={t('Stop')} onPress={onStop} hitSlop={6}

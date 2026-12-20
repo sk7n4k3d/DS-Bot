@@ -92,6 +92,7 @@ export const INLINE_CHANNEL_ROUTES = Object.freeze([
   'bot-move-to-background', 'bot-steer-queue', 'bot-stop-task', 'bot-task-send', 'bot-task-read',
   'deepseek-services', 'deepseek-services-config', 'deepseek-synthesize',
   'speech-catalog', 'speech-configure', 'speech-prepare', 'speech-cancel', 'speech-transcribe', 'speech-synthesize',
+  'realtime-info',
 ])
 
 // Prefix-dispatched route families handled by the `default:` fallback of `handle()`.
@@ -795,6 +796,7 @@ export function install(rt) {
   READS.add('chatgpt')
   READS.add('local-agent-quota')
   READS.add('local-agent-quotas')
+  READS.add('realtime-info')
 
   const registry = createChannelRegistry({
     inlineRoutes: INLINE_CHANNEL_ROUTES,
@@ -2168,6 +2170,26 @@ export function install(rt) {
             voice: spec.voice,
             sampleRate,
           })
+        }
+        case 'realtime-info': {
+          const realtime = ctx.get?.('realtime')
+          const transports = typeof realtime?.transports?.snapshot === 'function' ? realtime.transports.snapshot() : []
+          const transport = Array.isArray(transports)
+            ? transports.find(item => item && typeof item.path === 'string' && typeof item.token === 'string' && item.token !== '')
+            : undefined
+          if (transport === undefined) return fail('Live voice is not available on this host', 'bot/unavailable')
+          let url
+          try {
+            const advertised = ctx.get?.('webApp')?.getAdvertisedUrl?.()
+            if (typeof advertised !== 'string' || advertised === '') throw new Error('no advertised url')
+            const base = new URL(advertised)
+            const target = new URL(transport.path, base)
+            target.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:'
+            url = target.toString()
+          } catch (error) {
+            return fail('Live voice address is not available on this host', 'bot/unavailable')
+          }
+          return ok({ url, token: transport.token })
         }
         default:
           if (endpoint.startsWith('session-')) {

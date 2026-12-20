@@ -1,7 +1,9 @@
 package io.github.fei2411.dsbot.system
 
+import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Handler
@@ -42,11 +44,18 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
     private const val MAX_DURATION_MS = 120_000L
     private const val LEVEL_INTERVAL_MS = 90L
     private const val READ_BUFFER_BYTES = 3200
+    private const val LIVE_EVENT = "DsBotLiveAudio"
+    private const val LIVE_SAMPLE_RATE = 24000
+    private const val LIVE_CHUNK_BYTES = 4800
   }
 
   private val mainHandler = Handler(Looper.getMainLooper())
   private var session: Session? = null
   private var player: MediaPlayer? = null
+  private var liveRecorder: AudioRecord? = null
+  private var liveThread: Thread? = null
+  private var liveTrack: AudioTrack? = null
+  @Volatile private var liveRecording = false
 
   init {
     context.addLifecycleEventListener(this)
@@ -138,20 +147,158 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
     }
   }
 
+  // Live voice: the DSH realtime voice session. Capture is 24 kHz mono PCM16
+  // (the wire format of the dsh-realtime audio route) and playback is a
+  // streaming AudioTrack fed by the session's audio frames.
+  @ReactMethod
+  fun liveStart(promise: Promise) = onMainThread {
+    if (liveRecorder != null) {
+      promise.reject("failed", "Live voice is already running")
+      return@onMainThread
+    }
+    val minBuffer = AudioRecord.getMinBufferSize(LIVE_SAMPLE_RATE, CHANNEL, ENCODING)
+    val bufferSize = if (minBuffer > 0) maxOf(minBuffer * 2, LIVE_CHUNK_BYTES * 4) else 19200
+    val record = try {
+      AudioRecord.Builder()
+        .setAudioSource(MediaRecorder.AudioSource.MIC)
+        .setAudioFormat(
+          AudioFormat.Builder()
+            .setEncoding(ENCODING)
+            .setSampleRate(LIVE_SAMPLE_RATE)
+            .setChannelMask(CHANNEL)
+            .build()
+        )
+        .setBufferSizeInBytes(bufferSize)
+        .build()
+    } catch (error: Exception) {
+      promise.reject(if (error is SecurityException) "permission-denied" else "failed", error.message ?: "Live voice failed")
+      return@onMainThread
+    }
+    try {
+      record.startRecording()
+    } catch (error: Exception) {
+      runCatching { record.release() }
+      promise.reject(if (error is SecurityException) "permission-denied" else "failed", error.message ?: "Live voice failed")
+      return@onMainThread
+    }
+    if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+      runCatching { record.release() }
+      promise.reject("failed", "Live voice microphone did not start")
+      return@onMainThread
+    }
+    liveRecorder = record
+    liveRecording = true
+    val thread = Thread {
+      val buffer = ByteArray(LIVE_CHUNK_BYTES)
+      try {
+        while (liveRecording) {
+          val read = record.read(buffer, 0, buffer.size)
+          if (read <= 0) break
+          val base64 = Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP)
+          if (context.hasActiveReactInstance()) {
+            context.emitDeviceEvent(LIVE_EVENT, Arguments.createMap().apply { putString("data", base64) })
+          }
+        }
+      } catch (_: Exception) {
+      }
+    }
+    liveThread = thread
+    thread.start()
+    promise.resolve(true)
+  }
+
+  @ReactMethod
+  fun liveStop() = onMainThread {
+    stopLiveCapture()
+  }
+
+  private fun stopLiveCapture() {
+    liveRecording = false
+    val rec = liveRecorder
+    liveRecorder = null
+    runCatching { rec?.stop() }
+    runCatching { rec?.release() }
+    liveThread = null
+  }
+
+  @ReactMethod
+  fun livePlay(chunkBase64: String) {
+    val bytes = try { Base64.decode(chunkBase64, Base64.DEFAULT) } catch (_: Exception) { return }
+    val track = liveTrack ?: createLiveTrack() ?: return
+    try { track.write(bytes, 0, bytes.size) } catch (_: Exception) {}
+  }
+
+  private fun createLiveTrack(): AudioTrack? {
+    val minBuffer = AudioTrack.getMinBufferSize(LIVE_SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+    val bufferSize = if (minBuffer > 0) maxOf(minBuffer * 2, 19200) else 19200
+    val track = try {
+      AudioTrack.Builder()
+        .setAudioAttributes(
+          AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        )
+        .setAudioFormat(
+          AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(LIVE_SAMPLE_RATE)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+            .build()
+        )
+        .setBufferSizeInBytes(bufferSize)
+        .setTransferMode(AudioTrack.MODE_STREAM)
+        .build()
+    } catch (_: Exception) {
+      return null
+    }
+    try { track.play() } catch (_: Exception) { runCatching { track.release() }; return null }
+    liveTrack = track
+    return track
+  }
+
+  @ReactMethod
+  fun liveFlush() = onMainThread {
+    val track = liveTrack ?: return@onMainThread
+    runCatching { track.pause() }
+    runCatching { track.flush() }
+    runCatching { track.play() }
+  }
+
+  @ReactMethod
+  fun liveStopPlayback() = onMainThread {
+    stopLivePlayback()
+  }
+
+  private fun stopLivePlayback() {
+    val track = liveTrack
+    liveTrack = null
+    if (track != null) {
+      runCatching { track.stop() }
+      runCatching { track.release() }
+    }
+  }
+
   override fun onHostResume() = Unit
   override fun onHostPause() {
     session?.cancelSession()
     stopPlayer()
+    stopLiveCapture()
+    stopLivePlayback()
   }
   override fun onHostDestroy() {
     session?.cancelSession()
     stopPlayer()
+    stopLiveCapture()
+    stopLivePlayback()
   }
 
   override fun invalidate() {
     context.removeLifecycleEventListener(this)
     session?.cancelSession()
     stopPlayer()
+    stopLiveCapture()
+    stopLivePlayback()
     super.invalidate()
   }
 
