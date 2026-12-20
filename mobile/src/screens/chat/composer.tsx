@@ -9,7 +9,7 @@ import { useTeam } from '../../team/context.tsx'
 import { abortStagedAttachment, formatBytes, uploadAttachment, type PickedAttachment, type UploadedStage } from '../../team/upload.ts'
 import { noteInput } from '../../ui/avatar/host.ts'
 import { isZh, t } from '../../ui/i18n.ts'
-import { ArrowUpIcon, CloseIcon, FileIcon, ImageIcon, KeyboardIcon, PeopleIcon, PlusIcon, StopIcon, WaveformIcon } from '../../ui/icons.tsx'
+import { ArrowUpIcon, CloseIcon, FileIcon, ImageIcon, KeyboardIcon, MicIcon, PeopleIcon, PlusIcon, StopIcon, WaveformIcon } from '../../ui/icons.tsx'
 import { Avatar } from '../../ui/marks.tsx'
 import { radius, shadow, type as typeScale, type Palette } from '../../ui/tokens.ts'
 import { enterHandler, submitProps } from './composer.enter'
@@ -408,10 +408,7 @@ export function Composer({
   const [voiceMode, setVoiceMode] = useState(false)
   const [voiceTranscript, setVoiceTranscript] = useState<string | null>(null)
   const [voiceAutoSend, setVoiceAutoSend] = useState(false)
-  const [voiceCancelArmed, setVoiceCancelArmed] = useState(false)
-  const voiceCancelArmedRef = useRef(false)
   const [voiceLevels, setVoiceLevels] = useState<number[]>([])
-  const voiceStartY = useRef<number | null>(null)
 
   useEffect(() => {
     let live = true
@@ -468,12 +465,6 @@ export function Composer({
   useEffect(() => {
     if (listening) setVoiceLevels(prev => [...prev.slice(-27), voice.level])
   }, [voice.level, listening])
-  useEffect(() => {
-    if (!dictating) {
-      setVoiceCancelArmed(false)
-      voiceCancelArmedRef.current = false
-    }
-  }, [dictating])
 
   const mentionBots = useMemo(
     () => mentionCandidates({ chatKind, bot, room, bots }),
@@ -801,6 +792,10 @@ export function Composer({
               onPress={() => editVoiceTranscript(voiceTranscript)} style={styles.voiceBubbleEdit}>
               <Text style={[typeScale.caption, { color: p.ink2 }]}>{t('Edit')}</Text>
             </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel={t('Discard transcript')}
+              onPress={() => setVoiceTranscript(null)} style={styles.voiceBubbleEdit}>
+              <Text style={[typeScale.caption, { color: p.ink2 }]}>{t('Discard')}</Text>
+            </Pressable>
           </View>
         ) : null}
         {voiceMode && voiceTranscript === null && !dictating ? (
@@ -919,47 +914,50 @@ export function Composer({
                 accessibilityRole="button"
                 accessibilityLabel={listening ? t('Release to send') : t('Hold to speak')}
                 accessibilityState={{ busy: voiceBusy }}
-                onPressIn={event => {
-                  voiceStartY.current = event.nativeEvent.pageY
-                  setVoiceCancelArmed(false)
-                  voiceCancelArmedRef.current = false
+                onPressIn={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
                   setVoiceTranscript(null)
                   setVoiceLevels([])
                   void voice.begin()
                 }}
-                onPressOut={() => {
-                  if (voiceCancelArmedRef.current) voice.cancel()
-                  else void voice.end()
-                  voiceCancelArmedRef.current = false
-                  setVoiceCancelArmed(false)
-                  voiceStartY.current = null
-                }}
-                onTouchMove={event => {
-                  const start = voiceStartY.current
-                  const y = event.nativeEvent.touches[0]?.pageY
-                  if (start !== null && y !== undefined) {
-                    const armed = start - y > 70
-                    voiceCancelArmedRef.current = armed
-                    setVoiceCancelArmed(armed)
-                  }
-                }}
-                style={[styles.holdBar, { backgroundColor: p.hover, borderColor: voiceCancelArmed ? p.danger : p.line2 }]}
+                onPressOut={() => { void voice.end() }}
+                style={[styles.holdBar, { backgroundColor: listening ? p.accent : p.hover, borderColor: listening ? p.accent : p.line2 }]}
               >
                 {listening ? (
                   <View style={styles.holdRecording}>
-                    <Text style={[typeScale.small, { color: voiceCancelArmed ? p.danger : p.ink, fontWeight: '600' }]}>
-                      {voiceCancelArmed ? t('Release to cancel') : t('Release to send')}
-                    </Text>
-                    <Text style={[typeScale.caption, { color: p.ink2 }]}>{`${formatClock(voice.elapsedMs)} / 2:00`}</Text>
-                    <VoiceWaveform levels={voiceLevels} color={p.accent} />
-                    <Text style={[typeScale.caption, { color: p.ink3 }]}>{t('Slide up to cancel')}</Text>
+                    <View style={styles.holdRecordingTop}>
+                      <View style={[styles.recDot, { backgroundColor: p.accentInk }]} />
+                      <Text style={[typeScale.small, { color: p.accentInk, fontWeight: '600', fontVariant: ['tabular-nums'] }]}>
+                        {`${formatClock(voice.elapsedMs)} / 2:00`}
+                      </Text>
+                    </View>
+                    <VoiceWaveform levels={voiceLevels} color={p.accentInk} />
+                    <Text style={[typeScale.caption, { color: p.accentInk }]}>{t('Release to send')}</Text>
                   </View>
                 ) : (
-                  <Text style={[typeScale.settingsRow, { color: p.ink, fontWeight: '600' }]}>
-                    {voiceBusy ? t('Starting voice input…') : t('Hold to speak')}
-                  </Text>
+                  <View style={styles.holdIdle}>
+                    <View style={[styles.holdIdleIcon, { backgroundColor: p.accent }]}>
+                      <MicIcon size={20} color={p.accentInk} />
+                    </View>
+                    <View style={styles.holdIdleText}>
+                      <Text style={[typeScale.headerTitle, { color: p.ink, fontWeight: '600' }]}>
+                        {voiceStatus ?? t('Hold to speak')}
+                      </Text>
+                      <Text style={[typeScale.caption, { color: p.ink3 }]}>{t('Release to send')}</Text>
+                    </View>
+                  </View>
                 )}
               </Pressable>
+              {dictating ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('Cancel recording')}
+                  onPress={() => { void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning); voice.cancel() }}
+                  style={styles.holdCancel}
+                >
+                  <Text style={[typeScale.caption, { color: p.danger, fontWeight: '600' }]}>{t('Cancel')}</Text>
+                </Pressable>
+              ) : null}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t('Switch to keyboard')}
@@ -1080,8 +1078,14 @@ const styles = StyleSheet.create({
   attachMenuDivider: { width: StyleSheet.hairlineWidth, height: 18 },
   card: { marginHorizontal: 12, paddingHorizontal: 7.5, paddingVertical: 7.5, borderWidth: 0.5, ...shadow(1) },
   line: { flexDirection: 'row', alignItems: 'flex-end' },
-  holdBar: { flex: 1, minHeight: 44, borderRadius: radius.composerLong, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center', paddingVertical: 6, paddingHorizontal: 12 },
+  holdBar: { flex: 1, minHeight: 72, borderRadius: radius.composer, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center', paddingVertical: 10, paddingHorizontal: 14 },
+  holdIdle: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  holdIdleIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  holdIdleText: { gap: 1 },
   holdRecording: { alignItems: 'center', gap: 2 },
+  holdRecordingTop: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  recDot: { width: 8, height: 8, borderRadius: 4 },
+  holdCancel: { minWidth: 44, minHeight: 44, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center' },
   waveform: { flexDirection: 'row', alignItems: 'center', gap: 2, height: 28 },
   waveBar: { width: 3, borderRadius: 2 },
   voiceBubble: { flexDirection: 'row', alignItems: 'center', gap: 4, marginHorizontal: 4, marginBottom: 4, paddingLeft: 12, paddingRight: 4, paddingVertical: 6, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },
