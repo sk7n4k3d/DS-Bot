@@ -401,6 +401,12 @@ jobs:
               exit 1
             fi
           done
+      - name: Upload the Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsbot-android-voice-apk
+          path: mobile/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
 
   app-package:
     name: Desktop app package (Windows)
