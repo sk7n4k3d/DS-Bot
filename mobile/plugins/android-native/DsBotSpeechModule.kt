@@ -37,7 +37,6 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
     const val NAME = "DsBotSpeech"
     private const val READY_EVENT = "DsBotSpeechReady"
     private const val LEVEL_EVENT = "DsBotSpeechLevel"
-    private const val STARTING_TIMEOUT_MS = 10_000L
     private const val SAMPLE_RATE = 16000
     private const val CHANNEL = AudioFormat.CHANNEL_IN_MONO
     private const val ENCODING = AudioFormat.ENCODING_PCM_16BIT
@@ -324,7 +323,6 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
     @Volatile private var stopRequested = false
     @Volatile private var cancelled = false
     private var finished = false
-    private var timeoutRunnable: Runnable? = null
     private var lastLevelAt = 0L
 
     fun begin() {
@@ -359,7 +357,9 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
         return
       }
       recorder = record
-      scheduleTimeout(STARTING_TIMEOUT_MS)
+      // AudioRecord is already recording and verified above — there is no asynchronous
+      // start left to time out. (A leftover 10 s timer from the old recognizer days
+      // failed every healthy recording ten seconds in.)
       if (context.hasActiveReactInstance()) context.emitDeviceEvent(READY_EVENT, requestId)
       Thread { loop(record) }.start()
     }
@@ -397,20 +397,6 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
       runCatching { recorder?.stop() }
     }
 
-    private fun clearTimeout() {
-      timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-      timeoutRunnable = null
-    }
-
-    private fun scheduleTimeout(delayMs: Long) {
-      clearTimeout()
-      val runnable = Runnable {
-        if (session === this) fail("failed")
-      }
-      timeoutRunnable = runnable
-      mainHandler.postDelayed(runnable, delayMs)
-    }
-
     private fun finish() {
       val done = synchronized(this) {
         if (finished) return@synchronized false
@@ -418,7 +404,6 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
         true
       }
       if (!done) return
-      clearTimeout()
       val record = recorder
       recorder = null
       runCatching { record?.stop() }
@@ -442,7 +427,6 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
         true
       }
       if (!done) return
-      clearTimeout()
       val record = recorder
       recorder = null
       runCatching { record?.stop() }

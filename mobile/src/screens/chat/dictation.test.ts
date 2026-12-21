@@ -300,5 +300,9 @@ test('the Android speech module records PCM16 at 16 kHz and plays a synthesized 
   assert.match(kotlin, /fun speak\(audioBase64: String, promise: Promise\)/)
   assert.match(kotlin, /fun stopSpeaking\(\)/)
   assert.match(kotlin, /private fun wavBytes\(pcm: ByteArray\): ByteArray/)
+  // No native starting timer: AudioRecord starts synchronously, and a leftover 10 s
+  // timer from the SpeechRecognizer days killed every healthy recording at 10 s.
+  assert.doesNotMatch(kotlin, /STARTING_TIMEOUT_MS/)
+  assert.doesNotMatch(kotlin, /scheduleTimeout/)
   assert.ok(!kotlin.includes('SpeechRecognizer'), 'Android recognizer must not be used')
 })
