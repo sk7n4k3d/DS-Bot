@@ -1,11 +1,15 @@
 package io.github.fei2411.dsbot.system
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -46,6 +50,8 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
     private const val LIVE_EVENT = "DsBotLiveAudio"
     private const val LIVE_SAMPLE_RATE = 24000
     private const val LIVE_CHUNK_BYTES = 4800
+    // VOICE_COMMUNICATION : source VoIP → la chaîne AEC/NS du téléphone peut agir.
+    private const val LIVE_AUDIO_SOURCE = MediaRecorder.AudioSource.VOICE_COMMUNICATION
   }
 
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -55,6 +61,12 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
   private var liveThread: Thread? = null
   private var liveTrack: AudioTrack? = null
   @Volatile private var liveRecording = false
+  // Effets audio du mode vocal (AEC/NS) et l'état du AudioManager avant l'appel.
+  private var liveAec: AcousticEchoCanceler? = null
+  private var liveNoise: NoiseSuppressor? = null
+  private var liveAudioManager: AudioManager? = null
+  private var livePrevMode: Int? = null
+  private var livePrevSpeaker: Boolean? = null
 
   init {
     context.addLifecycleEventListener(this)
@@ -159,7 +171,7 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
     val bufferSize = if (minBuffer > 0) maxOf(minBuffer * 2, LIVE_CHUNK_BYTES * 4) else 19200
     val record = try {
       AudioRecord.Builder()
-        .setAudioSource(MediaRecorder.AudioSource.MIC)
+        .setAudioSource(LIVE_AUDIO_SOURCE)
         .setAudioFormat(
           AudioFormat.Builder()
             .setEncoding(ENCODING)
@@ -172,6 +184,24 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
     } catch (error: Exception) {
       promise.reject(if (error is SecurityException) "permission-denied" else "failed", error.message ?: "Live voice failed")
       return@onMainThread
+    }
+    // Mode « communication » + haut-parleur : c'est ce que le système exige pour
+    // brancher sa chaîne d'écho (AEC) sur la capture et la lecture du mode vocal.
+    val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    if (audioManager != null) {
+      liveAudioManager = audioManager
+      livePrevMode = audioManager.mode
+      livePrevSpeaker = audioManager.isSpeakerphoneOn
+      runCatching { audioManager.mode = AudioManager.MODE_IN_COMMUNICATION }
+      runCatching { audioManager.isSpeakerphoneOn = true }
+    }
+    if (AcousticEchoCanceler.isAvailable()) {
+      liveAec = runCatching { AcousticEchoCanceler.create(record.audioSessionId) }.getOrNull()
+      liveAec?.let { runCatching { it.enabled = true } }
+    }
+    if (NoiseSuppressor.isAvailable()) {
+      liveNoise = runCatching { NoiseSuppressor.create(record.audioSessionId) }.getOrNull()
+      liveNoise?.let { runCatching { it.enabled = true } }
     }
     try {
       record.startRecording()
@@ -231,6 +261,18 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
     runCatching { rec?.stop() }
     runCatching { rec?.release() }
     liveThread = null
+    liveAec?.let { runCatching { it.enabled = false }; runCatching { it.release() } }
+    liveAec = null
+    liveNoise?.let { runCatching { it.enabled = false }; runCatching { it.release() } }
+    liveNoise = null
+    val am = liveAudioManager
+    liveAudioManager = null
+    if (am != null) {
+      livePrevMode?.let { runCatching { am.mode = it } }
+      livePrevSpeaker?.let { runCatching { am.isSpeakerphoneOn = it } }
+    }
+    livePrevMode = null
+    livePrevSpeaker = null
   }
 
   @ReactMethod
@@ -247,7 +289,7 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
       AudioTrack.Builder()
         .setAudioAttributes(
           AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
         )

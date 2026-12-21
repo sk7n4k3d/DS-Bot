@@ -152,3 +152,15 @@ test('the Android speech module streams 24 kHz PCM16 live capture and playback',
   assert.match(kotlin, /AudioTrack\.Builder\(\)/)
   assert.match(kotlin, /putDouble\("level", level\)/)
 })
+
+test('the live voice path turns on the echo canceller in communication mode', () => {
+  const kotlin = read('../../../plugins/android-native/DsBotSpeechModule.kt')
+  assert.match(kotlin, /AcousticEchoCanceler\.isAvailable\(\)/)
+  assert.match(kotlin, /AcousticEchoCanceler\.create\(record\.audioSessionId\)/)
+  assert.match(kotlin, /NoiseSuppressor\.isAvailable\(\)/)
+  assert.match(kotlin, /AudioManager\.MODE_IN_COMMUNICATION/)
+  assert.match(kotlin, /LIVE_AUDIO_SOURCE = MediaRecorder\.AudioSource\.VOICE_COMMUNICATION/)
+  assert.match(kotlin, /USAGE_VOICE_COMMUNICATION/)
+  const plugin = read('../../../plugins/android-native.js')
+  assert.match(plugin, /android\.permission\.MODIFY_AUDIO_SETTINGS/)
+})
